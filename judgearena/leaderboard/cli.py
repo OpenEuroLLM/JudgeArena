@@ -97,17 +97,20 @@ def run_leaderboard_command(argv):
             raise ValueError(
                 f"Leaderboard submissions do not support runner {runner!r}"
             )
-        explicit_panel = args.candidate is not None or (
-            runner == "pairwise" and "sampling" in settings.model_fields_set
-        )
-        if explicit_panel and cfg.model.baseline is not None:
+        if cfg.model.baseline is not None and args.candidate is not None:
             raise ValueError(
                 "Choose either model.baseline or a leaderboard opponent panel."
             )
-        graph = explicit_panel or (
+        graph = args.candidate is not None or (
             cfg.model.baseline is None
             and isinstance(cfg.resolved_task.spec.protocol.baseline, RecordedOpponents)
         )
+        if settings.max_reference_comparisons is not None and (
+            not graph or args.candidate
+        ):
+            raise ValueError(
+                "max_reference_comparisons requires task-provided recorded battles"
+            )
         if graph:
             validate_graph_task(cfg.resolved_task.spec.protocol)
         if args.output.exists():
@@ -125,10 +128,6 @@ def run_leaderboard_command(argv):
         else:
             data = load_task_data(cfg.resolved_task).select(filters)
             if not graph:
-                if "sampling" in settings.model_fields_set:
-                    raise ValueError(
-                        "Completion releases use run.sampling.limit and run.filters, not graph sampling"
-                    )
                 if "labels" in settings.model_fields_set and settings.labels != "judge":
                     raise ValueError(
                         "Completion releases use judge labels for submissions"
@@ -142,14 +141,7 @@ def run_leaderboard_command(argv):
                 raise ValueError(
                     "Graph sampling requires PreferenceData with comparisons"
                 )
-            battles, panel, heldout = sample_battles(
-                data.battles,
-                settings,
-                seed=cfg.run.seed,
-                baseline_models=[m.baseline_model for _, m in ratings],
-                languages=filters.get("lang"),
-                require_connected=bool(ratings),
-            )
+            battles, panel = sample_battles(cfg, data.battles, settings, ratings)
         print(
             f"Preparing {len(battles)} reference comparisons and {len(panel)} panel comparisons; labels={settings.labels}, swap_mode={cfg.judge.swap_mode}",
             flush=True,
@@ -166,16 +158,6 @@ def run_leaderboard_command(argv):
             preparation={
                 **settings.model_dump(),
                 "input": "candidate" if args.candidate else "task",
-                "languages": sorted(panel.lang.unique().tolist()),
-                "sampling": None
-                if args.candidate
-                else {
-                    **settings.sampling.model_dump(),
-                    "opponents": panel.opponent_model.drop_duplicates().tolist(),
-                },
-                "split_population": "provided candidate"
-                if args.candidate
-                else "selected dataset",
             },
         )
         print(f"Release written to {args.output.resolve()}")

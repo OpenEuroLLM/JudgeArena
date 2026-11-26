@@ -2,7 +2,6 @@
 
 import json
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,7 +11,8 @@ from judgearena.artifacts import to_jsonable
 from judgearena.artifacts.evaluation import file_checksum as checksum
 from judgearena.artifacts.evaluation import verify_files
 from judgearena.artifacts.run import prepare_run_directory, write_annotations
-from judgearena.battles import hard_preferences
+from judgearena.battles import hard_preferences, has_support, preference_values
+from judgearena.benchmarks.elo.rating import fit_reference_ratings
 from judgearena.benchmarks.meta_eval.annotate import prepare_reference_comparisons
 from judgearena.benchmarks.pairwise.graph import validate_graph_task
 from judgearena.benchmarks.pairwise.judging import (
@@ -20,6 +20,7 @@ from judgearena.benchmarks.pairwise.judging import (
 )
 from judgearena.datasets.data import restore_nested_columns
 from judgearena.leaderboard.prepare import (
+    battle_groups,
     reference_intervals,
     reference_pool,
 )
@@ -43,10 +44,18 @@ def load_release(path):
     if manifest["schema_version"] != 2:
         raise ValueError("Unsupported leaderboard schema version")
     verify_files(path, manifest["files"])
+    if "ratings.parquet" in manifest["files"]:
+        return manifest, pd.read_parquet(path / "ratings.parquet")
+    group_by = manifest.get("group_by")
+    converters = {}
+    if group_by:
+        # CSV inference would turn a category such as "01" into the number 1.
+        values = {str(value): value for value in manifest["groups"]}
+        converters[group_by] = values.__getitem__
     ratings = (
-        pd.read_csv(path / "ratings.csv")
+        pd.read_csv(path / "ratings.csv", converters=converters)
         if "ratings.csv" in manifest["files"]
-        else pd.DataFrame(columns=["lang", "method", "model", "rating"])
+        else pd.DataFrame(columns=["method", "model", "rating"])
     )
     return manifest, ratings
 
@@ -161,7 +170,6 @@ def validate_release_inputs(battles, panel, *, version, labels):
         "model_b",
         "completion_a",
         "completion_b",
-        "lang",
         "split_group",
     }
     for name, frame in (("references", battles), ("panel", panel)):
@@ -175,20 +183,22 @@ def validate_release_inputs(battles, panel, *, version, labels):
     for row in panel.itertuples():
         if row.opponent_model != getattr(row, f"model_{row.opponent_slot}"):
             raise ValueError("Panel opponent does not match its selected slot")
-    if labels == "human" and not battles.reference_pref.isin([0, 0.5, 1]).all():
-        raise ValueError("Human releases require complete reference_pref labels")
+    if labels == "human" and (
+        "reference_pref" not in battles or battles.reference_pref.isna().any()
+    ):
+        raise ValueError("Human releases require reference_pref on every battle")
 
 
-def fit_reference_ratings(outcomes, configured, *, seed):
-    """Rate every reference model per language and method, with grouped intervals."""
+def reference_rating_table(outcomes, configured, *, seed, group_by=None):
+    """Rate every reference model for each group and method, with grouped intervals."""
     records = []
-    for lang, frame in outcomes.groupby("lang", sort=True):
+    for group, frame in battle_groups(outcomes, group_by):
         expected_models = set(frame.model_a) | set(frame.model_b)
         frame = frame.dropna(subset=["pref"])
         names = set(frame.model_a) | set(frame.model_b)
         if frame.empty or names != expected_models:
             raise ValueError(
-                f"{lang}: insufficient valid judgments for reference models"
+                f"{group}: insufficient valid judgments for reference models"
             )
         for method, metric in configured:
             baseline = metric.baseline_model
@@ -198,16 +208,20 @@ def fit_reference_ratings(outcomes, configured, *, seed):
                 if metric.soft
                 else hard_preferences(frame.pref)
             )
+            if (
+                metric.reference_min_battles
+                and not has_support(scoring, metric.reference_min_battles).all()
+            ):
+                raise ValueError(
+                    f"{group}/{method}: reference models must each have at least "
+                    f"{metric.reference_min_battles} comparisons"
+                )
             connected = reference_pool(scoring, 1)
             if len(connected) != len(scoring) or baseline not in names:
                 raise ValueError(
-                    f"{lang}/{method}: reference graph must be connected with baseline present"
+                    f"{group}/{method}: reference graph must be connected with baseline present"
                 )
-            values = replace(metric, n_bootstraps=0, fit_mode="joint").calculate(
-                frame[["model_a", "model_b", "pref"]].assign(
-                    pref_hard=hard_preferences(frame.pref)
-                )
-            )["ratings"]
+            values = fit_reference_ratings(scoring, baseline_model=baseline)
             distribution = (
                 reference_intervals(
                     scoring, baseline=baseline, bootstraps=bootstraps, seed=seed
@@ -217,7 +231,7 @@ def fit_reference_ratings(outcomes, configured, *, seed):
             )
             records.extend(
                 dict(
-                    lang=lang,
+                    **({group_by: group} if group_by else {}),
                     method=method,
                     model=model,
                     rating=value,
@@ -236,7 +250,7 @@ def fit_reference_ratings(outcomes, configured, *, seed):
     return pd.DataFrame(
         records,
         columns=[
-            "lang",
+            *([group_by] if group_by else []),
             "method",
             "model",
             "rating",
@@ -247,23 +261,19 @@ def fit_reference_ratings(outcomes, configured, *, seed):
     )
 
 
-def release_report(battles, panel, counts, *, version, labels, rated):
+def release_report(counts, *, version, labels, rated):
     lines = [
         "# Leaderboard release",
         "",
         f"Version: {version}. Labels: {labels}.",
         "",
-        "| Language | Reference comparisons | Valid judgments | Missing judgments | Panel comparisons |",
-        "|---|---:|---:|---:|---:|",
+        f"Reference comparisons: {counts['total']}. Valid judgments: {counts['valid']}. "
+        f"Missing judgments: {counts['missing']}. Panel comparisons: {counts['panel']}.",
     ]
-    for lang in sorted(panel.lang.unique()):
-        lines.append(
-            f"| {lang} | {(battles.lang == lang).sum()} | {counts.loc[lang, 'valid']} | {counts.loc[lang, 'missing']} | {(panel.lang == lang).sum()} |"
-        )
     if rated:
         lines += [
             "",
-            "Reference ratings and grouped bootstrap intervals are in ratings.csv.",
+            "Reference ratings and grouped bootstrap intervals are in ratings.parquet.",
             "The baseline is fixed at 1000; its zero-width interval reflects anchoring.",
         ]
     return "\n".join(lines) + "\n"
@@ -283,7 +293,7 @@ def create_release(
 ):
     """Freeze a curated graph and panel, using human labels or the configured judge.
 
-    Frames use the adapter comparison columns plus lang/split_group. The panel
+    Frames use the adapter comparison columns plus split_group. The panel
     also identifies opponent_model/opponent_slot. Curation decides the sample;
     publication never silently prunes unsupported models or changes the panel.
     """
@@ -297,22 +307,64 @@ def create_release(
     configured, observed_metrics = (
         configured_metrics(cfg) if metrics is None else metrics
     )
+    requests = {
+        request.name or request.metric: request
+        for request in cfg.resolved_task.spec.protocol.scoring.metrics
+    }
+    rating_scopes = {None: configured}
+    for name, metric in configured:
+        for field in requests[name].breakdown_by:
+            if field in {
+                "model",
+                "method",
+                "rating",
+                "ci_low",
+                "ci_high",
+                "valid_bootstraps",
+                "entry_type",
+            }:
+                raise ValueError(
+                    f"Rating breakdown {field!r} conflicts with a rating column"
+                )
+            if any(
+                field not in frame or frame[field].isna().any()
+                for frame in (battles, panel)
+            ):
+                raise ValueError(
+                    f"Rating breakdown {field!r} must be present on every reference and panel row"
+                )
+            rating_scopes.setdefault(field, []).append((name, metric))
     with release_directory(cfg, output) as output:
         if labels == "human":
-            outcomes = battles.assign(pref=battles.reference_pref)
+            outcomes = battles.assign(pref=preference_values(battles.reference_pref))
         else:
             annotations, outcomes, _ = judge_comparisons(
                 cfg,
                 prepare_reference_comparisons(battles),
             )
             write_annotations(annotations, output / "annotations.parquet")
-        counts = outcomes.groupby("lang").pref.agg(total="size", valid="count")
-        counts["missing"] = counts.total - counts.valid
-        counts = counts.reindex(
-            sorted(set(outcomes.lang) | set(panel.lang)), fill_value=0
-        )
         valid_outcomes = outcomes.dropna(subset=["pref"])
-        ratings = fit_reference_ratings(outcomes, configured, seed=cfg.run.seed)
+        counts = {
+            "total": len(outcomes),
+            "valid": len(valid_outcomes),
+            "missing": len(outcomes) - len(valid_outcomes),
+            "panel": len(panel),
+        }
+        rating_tables = []
+        for field, methods in rating_scopes.items():
+            if methods:
+                table = reference_rating_table(
+                    outcomes, methods, seed=cfg.run.seed, group_by=field
+                )
+                keys = [field, "model"] if field else ["model"]
+                opponents = panel.rename(columns={"opponent_model": "model"}).set_index(
+                    keys
+                )
+                if not opponents.index.isin(table.set_index(keys).index).all():
+                    raise ValueError(
+                        "Panel contains an opponent absent from the reference ratings"
+                    )
+                rating_tables.append(table)
         model_names = sorted(set(outcomes.model_a) | set(outcomes.model_b))
         observed = {
             model: score_metrics(
@@ -325,34 +377,24 @@ def create_release(
                 to_jsonable(
                     {
                         "observed_reference_metrics": observed,
-                        "judgment_counts": counts.to_dict(orient="index"),
+                        "judgment_counts": counts,
                     }
                 ),
                 indent=2,
             )
             + "\n"
         )
-        for row in panel.itertuples():
-            if (
-                configured
-                and ratings[
-                    (ratings.lang == row.lang) & (ratings.model == row.opponent_model)
-                ].empty
-            ):
-                raise ValueError(
-                    f"Panel opponent absent from ratings: {row.lang}/{row.opponent_model}"
-                )
         battles.to_parquet(output / "reference_battles.parquet", index=False)
         panel.to_parquet(output / "panel.parquet", index=False)
         write_annotations(outcomes, output / "outcomes.parquet")
-        if configured:
-            ratings.to_csv(output / "ratings.csv", index=False)
+        if rating_tables:
+            pd.concat(rating_tables, ignore_index=True).to_parquet(
+                output / "ratings.parquet", index=False
+            )
         if heldout is not None:
             heldout.to_parquet(output / "heldout_battles.parquet", index=False)
         (output / "report.md").write_text(
             release_report(
-                battles,
-                panel,
                 counts,
                 version=version,
                 labels=labels,
@@ -365,11 +407,12 @@ def create_release(
             version=version,
             input="graph",
             labels=labels,
-            model_names=model_names,
+            model_names=sorted(set(model_names) | set(panel.opponent_model)),
             rating_metrics=[
                 {
                     "name": name,
                     "soft": metric.soft,
+                    "breakdown_by": list(requests[name].breakdown_by),
                     "baseline_model": metric.baseline_model,
                     "n_bootstraps": metric.n_bootstraps,
                 }
@@ -377,7 +420,6 @@ def create_release(
             ],
             preparation=preparation,
             bootstrap_seed=cfg.run.seed,
-            languages=sorted(panel.lang.unique().tolist()),
         )
 
 

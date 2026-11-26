@@ -51,108 +51,67 @@ def _largest_component(frame):
     return frame[frame.model_a.isin(keep) & frame.model_b.isin(keep)]
 
 
-def reference_pool(frame, minimum, *, connected=True):
-    """Prune low-support models and, by default, disconnected ones until stable."""
+def reference_pool(frame, minimum):
+    """Prune low-support and disconnected models until the graph is stable."""
     while not frame.empty:
         before = len(frame)
         frame = frame[has_support(frame, minimum)]
-        if connected and not frame.empty:
+        if not frame.empty:
             frame = _largest_component(frame)
         if len(frame) == before:
             return frame.copy()
-    raise ValueError(
-        "No supported connected reference graph remains"
-        if connected
-        else "no models meet the minimum comparison count"
-    )
+    raise ValueError("No supported connected reference graph remains")
 
 
-def sample_battles(
-    battles, settings, *, seed, baseline_models, languages=None, require_connected=True
-):
-    """Select a supported graph and fixed panel without inspecting judge labels."""
-    sampling = settings.sampling
+def battle_groups(frame, field):
+    if field is None:
+        yield None, frame
+        return
+    if field not in frame or frame[field].isna().any():
+        raise ValueError(f"Rating breakdown requires a nonmissing {field!r} column")
+    yield from frame.groupby(field, sort=True, observed=True)
+
+
+def sample_battles(cfg, battles, settings, ratings):
+    """Freeze a submission panel and the historical comparisons used to rate it."""
+    from judgearena.benchmarks.pairwise.graph import select_recorded_opponents
+
     valid = battles.model_a.ne(battles.model_b)
     for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
         valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))
     if settings.labels == "human":
         if "reference_pref" not in battles:
             raise ValueError("Human releases require reference_pref")
-        valid &= battles.reference_pref.isin([0, 0.5, 1])
-    battles = battles.loc[valid].sort_values("battle_id").reset_index(drop=True).copy()
+        valid &= battles.reference_pref.between(0, 1)
+    battles = battles.loc[valid].reset_index(drop=True)
     battles["split_group"] = comparison_groups(battles)
-    split_rng, cap_rng, panel_rng = [
-        np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(3)
-    ]
-    groups = np.sort(battles.split_group.unique())
-    heldout = split_rng.choice(
-        groups, size=round(len(groups) * sampling.validation_fraction), replace=False
-    )
-    languages = languages if languages is not None else sorted(battles.lang.unique())
-    validation = battles[battles.split_group.isin(heldout)].copy()
-    training = battles[~battles.split_group.isin(heldout)].copy()
-    references, panels, eligible = [], [], []
-    for lang in languages:
-        available = training[training.lang == lang]
-        if sampling.max_reference_comparisons is not None:
-            clusters = list(
-                available.groupby("split_group", sort=True).indices.values()
-            )
-            positions, count = [], 0
-            for i in cap_rng.permutation(len(clusters)):
-                group = clusters[i]
-                if count + len(group) <= sampling.max_reference_comparisons:
-                    positions.extend(group)
-                    count += len(group)
-            available = available.iloc[positions]
-        # Before judging, only topology is known. Do not select using human votes.
+    references = battles
+    cap = settings.max_reference_comparisons
+    if cap is not None and len(references) > cap:
+        references = references.sample(n=cap, random_state=cfg.run.seed).sort_index()
+    if ratings:
+        # Judge labels are unavailable until after selection; check topology only.
         graph = (
-            available
+            references
             if settings.labels == "human"
-            else available.assign(reference_pref=0.5)
+            else references.assign(reference_pref=0.5)
         )
-        try:
-            pool = reference_pool(
-                graph, sampling.minimum_model_comparisons, connected=require_connected
-            )
-        except ValueError as error:
-            raise ValueError(f"{lang}: {error}") from error
-        reference = available.loc[pool.index].copy()
-        models = set(reference.model_a) | set(reference.model_b)
-        missing = {*(sampling.opponents or []), *baseline_models} - models
+        minimum = max(metric.reference_min_battles for _, metric in ratings)
+        supported = reference_pool(graph, minimum)
+        references = references.loc[supported.index]
+        models = set(references.model_a) | set(references.model_b)
+        missing = {metric.baseline_model for _, metric in ratings} - models
         if missing:
-            raise ValueError(
-                f"{lang}: models absent after sampling/support checks: {sorted(missing)}"
-            )
-        references.append(reference)
-        eligible.append(models)
-    opponents = sampling.opponents
-    if opponents is None:
-        opponents = sorted(set.intersection(*eligible)) if eligible else []
-    if not opponents:
-        raise ValueError("No common eligible opponents across the selected languages")
-    for lang, reference in zip(languages, references, strict=True):
-        used = set()
-        for opponent in opponents:
-            candidates = reference[
-                (reference.model_a == opponent) | (reference.model_b == opponent)
-            ]
-            candidates = candidates.sample(
-                frac=1, random_state=int(panel_rng.integers(2**31))
-            )
-            selected = (
-                candidates[~candidates.split_group.isin(used)]
-                .drop_duplicates("split_group")
-                .head(sampling.comparisons_per_opponent)
-                .copy()
-            )
-            if len(selected) != sampling.comparisons_per_opponent:
-                raise ValueError(f"{lang}: insufficient distinct groups for {opponent}")
-            selected["opponent_model"] = opponent
-            selected["opponent_slot"] = np.where(selected.model_a == opponent, "a", "b")
-            used.update(selected.split_group)
-            panels.append(selected)
-    return pd.concat(references), pd.concat(panels), validation
+            raise ValueError(f"Reference pool lacks rating anchors: {sorted(missing)}")
+        battles = battles[battles.model_a.isin(models) & battles.model_b.isin(models)]
+    rows, opponent_is_a = select_recorded_opponents(
+        cfg, battles, rng=np.random.default_rng(cfg.run.seed)
+    )
+    panel = rows.assign(
+        opponent_slot=np.where(opponent_is_a, "a", "b"),
+        opponent_model=rows.model_a.where(opponent_is_a, rows.model_b),
+    )
+    return references, panel
 
 
 def reference_intervals(scoring, *, baseline, bootstraps, seed):

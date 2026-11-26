@@ -42,11 +42,11 @@ To generate on one machine and judge later, run `evaluate` with `--stage generat
 judgearena leaderboard table --leaderboard "$release" --collection "$collection" --overall
 ```
 
-Use `--columns` to choose metric fields and `--sort-by` to order the rows. If the metric was configured with `breakdown_by: [lang]`, use `--breakdown lang` for per-language scores. Keep the submission directory to inspect its annotations and metrics. Adding the same result twice produces one collection entry.
+Use `--columns` to choose metric fields and `--sort-by` to order the rows. If the metric was configured with `breakdown_by: [lang]`, use `--breakdown lang` for per-language scores. Rows labelled `historical_reference` summarize the original battles for each model. Those opponents can differ from the ones in the submission panel. Keep the submission directory to inspect its annotations and metrics. Adding the same result twice produces one collection entry.
 
 ## Other release configurations
 
 - [Independent criteria scores](../configs/leaderboard/arena-hard-quality-v1.yaml). The judge scores each answer against a saved rubric. The table can display the overall score and individual fields such as `criteria.clarity.score`.
-- [Multilingual battle panel](../configs/leaderboard/lmarena-140k-v1.yaml). With `leaderboard.labels: human`, the dataset's votes set the reference ratings. With `labels: judge`, the configured judge labels the sampled reference battles before the ratings are frozen. The same panel and judge are used for every candidate. `max_reference_comparisons` caps the reference battles per language, and `comparisons_per_opponent` sets the candidate's panel size per opponent and language.
+- [Multilingual battle panel](../configs/leaderboard/lmarena-140k-v1.yaml). The example selects up to 100 battles per language with `run.sampling` and freezes one pooled set of ratings. To also report per-language ratings, set `breakdown_by: [lang]` on the rating metric. Every submission faces the same saved opponents. Human votes supply the reference labels by default. To have the judge label the reference pool, set `leaderboard.labels: judge`. Use `leaderboard.max_reference_comparisons` to cap that work independently of the submission panel.
 
 For Elo and Soft-Elo, candidate intervals are conditional on the frozen reference ratings. Set each rating metric's `n_bootstraps` and the run's `run.seed` when creating the release. Every submission uses those values.

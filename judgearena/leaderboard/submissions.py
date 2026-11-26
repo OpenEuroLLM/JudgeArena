@@ -159,38 +159,51 @@ def submission_table(
     if overall and breakdown is not None:
         raise ValueError("Select overall or a breakdown, not both")
     entries = _entries(collection, manifest)
-    if breakdown is not None:
-        available = {
-            field
-            for entry in entries
-            for metric in entry["result"]["metrics"].values()
-            for field in metric.get("groups", {})
-        }
-        if not references.empty:
-            available.add("lang")
-        if breakdown not in available:
-            raise ValueError(
-                f"Unknown breakdown: {breakdown}; available: {sorted(available)}"
+    results = [("submission", entry["result"]) for entry in entries]
+    if "results.json" in manifest["files"]:
+        observed = json.loads((Path(release) / "results.json").read_text())
+        for model, metrics in observed.get("observed_reference_metrics", {}).items():
+            results.append(
+                ("historical_reference", {"model": model, "metrics": metrics})
             )
+
     rows = []
-    fields = {}
-    for entry in entries:
-        for field, row in _grouped_rows(entry["result"]):
-            fields.update(dict.fromkeys(row))
-            if (overall and field is not None) or (
-                breakdown is not None and field != breakdown
-            ):
-                continue
-            rows.append(row)
-    table = pd.DataFrame(rows, columns=list(fields)).assign(entry_type="submission")
-    if not references.empty:
-        reference_rows = references.assign(entry_type="reference")
-        if overall or breakdown not in (None, "lang"):
-            reference_rows = reference_rows.iloc[:0]
-        table = pd.concat([reference_rows, table], ignore_index=True)
+    available = set()
+    for entry_type, result in results:
+        for metric in result["metrics"].values():
+            available.update(metric.get("groups", {}))
+        for field, row in _grouped_rows(result):
+            rows.append((field, {**row, "entry_type": entry_type}))
+
+    for method in manifest["rating_metrics"]:
+        fields = method.get("breakdown_by")
+        if fields is None:
+            # Older releases fitted references in a single group, usually language.
+            field = manifest.get("group_by", "lang")
+            fields = [field] if field else []
+        available.update(fields)
+        for row in references.loc[references.method == method["name"]].to_dict(
+            "records"
+        ):
+            field = next((key for key in fields if pd.notna(row[key])), None)
+            rows.append((field, {**row, "entry_type": "reference"}))
+
+    if breakdown is not None and breakdown not in available:
+        raise ValueError(
+            f"Unknown breakdown: {breakdown}; available: {sorted(available)}"
+        )
+    fields = dict.fromkeys(key for _, row in rows for key in row)
+    table = pd.DataFrame(
+        [
+            row
+            for field, row in rows
+            if (not overall and breakdown is None) or field == breakdown
+        ],
+        columns=list(fields),
+    )
     if breakdown is not None and breakdown not in table:
         table[breakdown] = pd.Series(dtype=object)
-    order = [column for column in ("lang", "method", "model") if column in table]
+    order = [column for column in (breakdown, "method", "model") if column in table]
     if sort_by is not None:
         if sort_by not in table:
             raise ValueError(f"Unknown table column: {sort_by}")
@@ -199,7 +212,7 @@ def submission_table(
         table = table.sort_values(order, kind="stable")
     leading = [
         column
-        for column in ("lang", "method", "entry_type", "model")
+        for column in (breakdown, "method", "entry_type", "model")
         if column in table
     ]
     if columns is None:

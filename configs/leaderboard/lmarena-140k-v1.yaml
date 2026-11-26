@@ -10,6 +10,7 @@ generation:
   truncate_judge_input_chars: null
 run:
   seed: 42
+  sampling: {group_by: lang, per_group: 100}
   use_tqdm: false
   filters:
     lang:
@@ -22,10 +23,6 @@ leaderboard:
   version: lmarena-human-v1
   # Human preferences set reference ratings; the judge evaluates submissions.
   labels: human
-  sampling:
-    validation_fraction: 0.1
-    minimum_model_comparisons: 50
-    comparisons_per_opponent: 10
 
 protocol:
   # Arena-Hard supplies preferences directly; Soft-Elo needs no calibration.
@@ -38,10 +35,12 @@ protocol:
       parameters:
         soft: false
         baseline_model: gemma-3-27b-it
+        reference_min_battles: 50
         n_bootstraps: 200
     - metric: bradley_terry
       name: soft_elo
       parameters:
         soft: true
         baseline_model: gemma-3-27b-it
+        reference_min_battles: 50
         n_bootstraps: 200

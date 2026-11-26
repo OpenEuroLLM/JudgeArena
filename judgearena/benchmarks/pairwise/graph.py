@@ -88,22 +88,27 @@ def _sampling_metadata(sampled, sampling, seed):
     }
 
 
-def prepare_recorded_opponents(cfg, data, *, rng):
-    """Select one recorded opponent for each sampled battle."""
-    from judgearena.datasets.data import PreferenceData
-
-    if not isinstance(data, PreferenceData):
-        raise ValueError("Recorded opponents require PreferenceData")
+def select_recorded_opponents(cfg, battles, *, rng):
+    """Sample battles and select one of their original answers as the opponent."""
     battles = select_rows(
-        data.battles,
+        battles,
         cfg.run.sampling,
         seed=cfg.run.seed,
         limit_by=cfg.resolved_task.spec.protocol.limit_by,
     )
+    return battles, rng.choice([True, False], size=len(battles))
+
+
+def prepare_recorded_opponents(cfg, data, *, rng):
+    """Keep the selected opponent in slot B until the candidate answer is available."""
+    from judgearena.datasets.data import PreferenceData
+
+    if not isinstance(data, PreferenceData):
+        raise ValueError("Recorded opponents require PreferenceData")
+    battles, opponent_is_a = select_recorded_opponents(cfg, data.battles, rng=rng)
     metadata = _sampling_metadata(battles, cfg.run.sampling, cfg.run.seed)
     battles = battles.reset_index(drop=True)
-    # Keep the selected opponent in slot B until the candidate answer is available.
-    panel = swap_comparison_slots(battles, rng.choice([True, False], size=len(battles)))
+    panel = swap_comparison_slots(battles, opponent_is_a)
     panel = panel.drop(columns=panel.filter(regex="_a$").columns)
     return panel, metadata
 

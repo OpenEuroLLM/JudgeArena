@@ -9,8 +9,11 @@ import numpy as np
 import pandas as pd
 
 from judgearena.battles import hard_preferences, has_support, summarize_bootstrap
-from judgearena.benchmarks.elo.rating import fit_bradley_terry, fit_frozen_rating
-from judgearena.benchmarks.meta_eval.sampling import require_connected_pool
+from judgearena.benchmarks.elo.rating import (
+    fit_bradley_terry,
+    fit_frozen_rating,
+    fit_reference_ratings,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -45,6 +48,7 @@ class BradleyTerryMetric:
         *,
         seed: int = 0,
         reference_ratings: pd.DataFrame | None = None,
+        rating_scopes: tuple[str | None, ...] = (None,),
         reference_battles: pd.DataFrame | None = None,
     ) -> dict[str, object]:
         """Fit the candidate from judged battles and any supplied reference labels."""
@@ -75,7 +79,10 @@ class BradleyTerryMetric:
             )
         if self.fit_mode == "frozen":
             return self._calculate_frozen(
-                scoring_battles, seed=seed, reference_ratings=reference_ratings
+                scoring_battles,
+                seed=seed,
+                reference_ratings=reference_ratings,
+                rating_scopes=rating_scopes,
             )
         point_ratings = fit_bradley_terry(
             scoring_battles, pref_col="rating_pref", baseline_model=self.baseline_model
@@ -187,8 +194,9 @@ class BradleyTerryMetric:
         *,
         seed: int,
         reference_ratings: pd.DataFrame | None = None,
+        rating_scopes: tuple[str | None, ...] = (None,),
     ) -> dict:
-        """Fit the candidate against saved per-language ratings, or ones fitted here."""
+        """Fit the candidate against saved ratings, or ones fitted here."""
         candidates = battles["evaluation_model"].dropna().unique()
         if len(candidates) != 1:
             raise ValueError("Frozen Elo requires exactly one model under evaluation.")
@@ -207,26 +215,34 @@ class BradleyTerryMetric:
             )
 
         if reference_ratings is not None:
-            groups = [
-                {
-                    "group": language,
-                    "values": fit(
-                        frame,
-                        reference_ratings.loc[reference_ratings.lang.eq(language)]
-                        .set_index("model")
-                        .rating.to_dict(),
-                    ),
-                }
-                for language, frame in judgments.groupby("lang", sort=True)
-            ]
-            return {"groups": {"lang": groups}}
-        reference_battles = battles.loc[battles.evaluation_model.isna()].dropna(
-            subset=["rating_pref"]
-        )
-        require_connected_pool(reference_battles, (), context="Frozen Elo reference")
-        references = fit_bradley_terry(
-            reference_battles,
-            pref_col="rating_pref",
+            fields = [field for field in rating_scopes if field is not None]
+            result = {}
+            if None in rating_scopes:
+                pooled = reference_ratings.loc[
+                    reference_ratings[fields].isna().all(axis=1)
+                ]
+                result = fit(judgments, pooled.set_index("model").rating.to_dict())
+            if fields:
+                result["groups"] = {}
+                for field in fields:
+                    result["groups"][field] = [
+                        {
+                            "group": group,
+                            "values": fit(
+                                frame,
+                                reference_ratings.loc[
+                                    reference_ratings[field].eq(group)
+                                ]
+                                .set_index("model")
+                                .rating.to_dict(),
+                            ),
+                        }
+                        for group, frame in judgments.groupby(field, sort=True)
+                    ]
+            return result
+        reference_battles = battles.loc[battles.evaluation_model.isna()]
+        references = fit_reference_ratings(
+            reference_battles.assign(reference_pref=reference_battles.rating_pref),
             baseline_model=self.baseline_model,
         )
         values = fit(judgments, references)
@@ -319,19 +335,17 @@ class BradleyTerryMetric:
 
 
 def configure_frozen_metrics(cfg, configured):
-    """Resolve rating defaults and require a fixed, language-specific reference scale."""
+    """Resolve rating defaults and require a fixed reference scale."""
     resolved = []
     for request, metric in configured:
         if isinstance(metric, BradleyTerryMetric):
-            if request.breakdown_by not in ((), ("lang",)):
-                raise ValueError("Frozen ratings are grouped by lang")
             if not metric.baseline_model:
                 raise ValueError("Set the metric's baseline_model")
         resolved.append((request, metric))
     return tuple(resolved)
 
 
-def frozen_metric_inputs(requests, *, ratings, methods):
+def frozen_metric_inputs(requests, *, ratings, methods, group_by=None):
     """Bind saved reference ratings to their metric without changing judging."""
     from judgearena.benchmarks.scoring import build_metrics
 
@@ -344,10 +358,16 @@ def frozen_metric_inputs(requests, *, ratings, methods):
         for method in methods
     }
     runtime = {
-        name: {"reference_ratings": ratings.loc[ratings.method.eq(name)]}
-        for name in overrides
+        method["name"]: {
+            "reference_ratings": ratings.loc[ratings.method.eq(method["name"])],
+            # Earlier releases fitted a single scope shared by all rating methods.
+            "rating_scopes": (None, *method["breakdown_by"])
+            if "breakdown_by" in method
+            else (group_by,),
+        }
+        for method in methods
     }
-    # The frozen fitter already returns per-language groups.
+    # The frozen fitter already returns the configured groups.
     requests = [
         request.model_copy(update={"breakdown_by": ()})
         if (request.name or request.metric) in overrides

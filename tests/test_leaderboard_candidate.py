@@ -58,18 +58,15 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
     )
     config["judge"]["model"] = "Dummy/[[A>B]]"
     config["run"].update(
-        store_root=str(tmp_path / "cache"), filters={"lang": ["en", "de"]}
+        store_root=str(tmp_path / "cache"),
+        filters={"lang": ["en", "de"]},
+        sampling={"group_by": "lang", "per_group": 4},
     )
     for metric in config["protocol"]["scoring"]["metrics"]:
-        metric["parameters"].update(baseline_model="a", n_bootstraps=10)
-    config["leaderboard"].update(
-        version="test",
-        sampling=dict(
-            minimum_model_comparisons=1,
-            comparisons_per_opponent=2,
-            max_reference_comparisons=30,
-        ),
-    )
+        metric["parameters"].update(
+            baseline_model="a", n_bootstraps=10, reference_min_battles=1
+        )
+    config["leaderboard"] = {"version": "test"}
     path = tmp_path / "config.yaml"
     for labels in ("human", "judge"):
         config["leaderboard"]["labels"] = labels
@@ -77,24 +74,24 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
             rows["winner"] = None  # Judge creation must not require human labels.
         path.write_text(yaml.safe_dump(config))
         output = tmp_path / labels
-        command = [
-            "leaderboard",
-            "create",
-            "--config",
-            str(path),
-            "--leaderboard.sampling.max_reference_comparisons",
-            "20",
-        ]
-        cli([*command, "--output", str(output)])
+        command = ["leaderboard", "create", "--config", str(path)]
+        cli(
+            [
+                *command,
+                "--leaderboard.max_reference_comparisons",
+                "20",
+                "--output",
+                str(output),
+            ]
+        )
         _, ratings = load_release(output)
         reference = pd.read_parquet(output / "reference_battles.parquet")
         panel = pd.read_parquet(output / "panel.parquet")
-        heldout = pd.read_parquet(output / "heldout_battles.parquet")
-        assert reference.groupby("lang").size().max() <= 20
-        assert reference.groupby("session").size().eq(2).all()
-        assert not set(reference.split_group) & set(heldout.split_group)
-        assert set(panel.battle_id) <= set(reference.battle_id)
-        assert panel.groupby(["lang", "opponent_model"]).size().eq(2).all()
+        assert len(reference) == 20
+        assert panel.groupby("lang").size().to_dict() == {"en": 4, "de": 4}
+        assert panel.opponent_model.equals(
+            panel.model_a.where(panel.opponent_slot == "a", panel.model_b)
+        )
         assert ratings[["ci_low", "ci_high"]].notna().all().all()
         with monkeypatch.context() as patch:
             patch.setattr(
@@ -107,60 +104,5 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
                 lambda *a: pytest.fail("candidate must bypass adapter"),
             )
             cli([*command, "--candidate", str(output), "--output", str(curated)])
-        pd.testing.assert_frame_equal(
-            heldout, pd.read_parquet(curated / "heldout_battles.parquet")
-        )
         _, curated_ratings = load_release(curated)
         pd.testing.assert_frame_equal(ratings, curated_ratings)
-
-
-def test_common_opponents():
-    import pytest
-
-    from judgearena.leaderboard.prepare import sample_battles
-    from judgearena.leaderboard.settings import LeaderboardSettings
-
-    battles = pd.DataFrame(
-        [
-            dict(
-                battle_id=f"{lang}{i}",
-                instruction=f"{lang}{i}",
-                lang=lang,
-                model_a="a",
-                model_b=model,
-                completion_a="A",
-                completion_b="B",
-                reference_pref=0.5,
-            )
-            for lang in ("en", "de")
-            for i, model in enumerate(["b"] * 6 + [lang] * 6 + ["rare"])
-        ]
-    )
-    settings = LeaderboardSettings(
-        version="test",
-        sampling=dict(
-            validation_fraction=0,
-            minimum_model_comparisons=2,
-            comparisons_per_opponent=2,
-        ),
-    )
-
-    def sample():
-        return sample_battles(battles, settings, seed=42, baseline_models=[])
-
-    references, panel, _ = sample()
-    assert set(references.model_b) == {"b", "en", "de"}
-    assert panel.groupby("lang").opponent_model.unique().map(list).tolist() == [
-        ["a", "b"],
-        ["a", "b"],
-    ]
-    settings.sampling.opponents = ["b", "a"]
-    assert sample()[1].opponent_model.drop_duplicates().tolist() == ["b", "a"]
-    settings.sampling.opponents = ["en"]
-    with pytest.raises(ValueError, match="absent"):
-        sample()
-    settings.sampling.opponents = None
-    battles.loc[battles.lang == "de", "model_a"] = "different"
-    battles.loc[battles.lang == "de", "model_b"] += "-de"
-    with pytest.raises(ValueError, match="No common eligible"):
-        sample()

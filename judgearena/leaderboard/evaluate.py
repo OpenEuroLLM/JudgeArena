@@ -40,6 +40,8 @@ def evaluate_release(
         "baseline": cfg.model.baseline,
         **model.model_dump(exclude_unset=True),
     }
+    # Release creation already selected and ordered these instructions.
+    values["run"]["sampling"] = {}
     values.update(stage=stage, answers=answers)
     cfg = RunConfig(**values)
     if store_root is not None:
@@ -79,6 +81,7 @@ def evaluate_release(
             cfg.resolved_task.spec.protocol.scoring.metrics,
             ratings=frozen["ratings"],
             methods=frozen["methods"],
+            group_by=manifest.get("group_by", "lang"),
         )
         options.update(
             opponent_panel=frozen["panel"],
