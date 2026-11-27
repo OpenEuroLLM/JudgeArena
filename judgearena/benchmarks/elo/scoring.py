@@ -265,7 +265,6 @@ class BradleyTerryMetric:
             "reference_ratings": references,
             "evaluation_model": candidate,
             "fit_mode": "frozen",
-            "intervals": "conditional on frozen references",
         }
 
     @staticmethod
@@ -274,8 +273,7 @@ class BradleyTerryMetric:
         if "rating" in values and "ratings" not in values:
             return (
                 f"Rating: {values['rating']:.1f} "
-                f"[{values['ci_low']:.1f}, {values['ci_high']:.1f}] "
-                "(conditional on frozen references)"
+                f"[{values['ci_low']:.1f}, {values['ci_high']:.1f}]"
             )
         if "method" not in values:
             lines = ["bradley_terry ratings:"]
@@ -292,8 +290,7 @@ class BradleyTerryMetric:
             if values.get("fit_mode") == "frozen":
                 lines.append(
                     f"{values['evaluation_model']}: {values['rating']:.1f} "
-                    f"[{values['ci_low']:.1f}, {values['ci_high']:.1f}] "
-                    "(conditional on frozen references)"
+                    f"[{values['ci_low']:.1f}, {values['ci_high']:.1f}]"
                 )
             return "\n".join(lines)
         lines = [
@@ -332,17 +329,6 @@ class BradleyTerryMetric:
         else:
             lines.append("No overlapping arena models to compute MAE.")
         return "\n".join(lines)
-
-
-def configure_frozen_metrics(cfg, configured):
-    """Resolve rating defaults and require a fixed reference scale."""
-    resolved = []
-    for request, metric in configured:
-        if isinstance(metric, BradleyTerryMetric):
-            if not metric.baseline_model:
-                raise ValueError("Set the metric's baseline_model")
-        resolved.append((request, metric))
-    return tuple(resolved)
 
 
 def frozen_metric_inputs(requests, *, ratings, methods, group_by=None):

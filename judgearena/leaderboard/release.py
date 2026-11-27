@@ -146,7 +146,6 @@ def create_completion_release(cfg, data, output, *, version, metrics=None):
             plan.baseline_by_index.rename("model").rename_axis(
                 "instruction_index"
             ).reset_index().to_parquet(stage / "baselines.parquet", index=False)
-        (stage / "results.json").write_text("{}\n")
         return write_manifest(
             cfg,
             stage,
@@ -262,24 +261,6 @@ def reference_rating_table(outcomes, configured, *, seed, group_by=None):
             "valid_bootstraps",
         ],
     )
-
-
-def release_report(counts, *, version, labels, rated):
-    lines = [
-        "# Leaderboard release",
-        "",
-        f"Version: {version}. Labels: {labels}.",
-        "",
-        f"Reference comparisons: {counts['total']}. Valid judgments: {counts['valid']}. "
-        f"Missing judgments: {counts['missing']}. Panel comparisons: {counts['panel']}.",
-    ]
-    if rated:
-        lines += [
-            "",
-            "Reference ratings and grouped bootstrap intervals are in ratings.parquet.",
-            "The baseline is fixed at 1000; its zero-width interval reflects anchoring.",
-        ]
-    return "\n".join(lines) + "\n"
 
 
 def create_release(
@@ -417,14 +398,6 @@ def create_release(
             )
         if heldout is not None:
             heldout.to_parquet(output / "heldout_battles.parquet", index=False)
-        (output / "report.md").write_text(
-            release_report(
-                counts,
-                version=version,
-                labels=labels,
-                rated=bool(configured),
-            )
-        )
         return write_manifest(
             cfg,
             output,

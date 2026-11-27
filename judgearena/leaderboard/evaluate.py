@@ -87,11 +87,7 @@ def evaluate_release(
             opponent_panel=frozen["panel"],
             metrics=metrics,
             metric_runtime=runtime,
-            sampling_metadata={
-                "sampling_mode": "fixed",
-                "intervals": "conditional on frozen references",
-                **interval_settings,
-            },
+            sampling_metadata={"sampling_mode": "fixed"},
         )
     evaluation_path = run_benchmark(cfg, data=data, output_dir=output, **options)
     evaluation = load_evaluation(evaluation_path)

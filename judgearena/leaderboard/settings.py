@@ -15,22 +15,20 @@ class LeaderboardSettings(BaseModel):
 
 def configured_metrics(cfg):
     """Validate the ordinary metric requests used by a release."""
-    from judgearena.benchmarks.elo.scoring import (
-        BradleyTerryMetric,
-        configure_frozen_metrics,
-    )
+    from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
     from judgearena.benchmarks.scoring import build_metrics
 
     configured = build_metrics(cfg.resolved_task.spec.protocol.scoring.metrics)
-    for _, metric in configured:
-        if isinstance(metric, Exception):
-            raise metric
     if not configured:
         raise ValueError("A leaderboard requires at least one metric")
     ratings = []
     observed = []
-    for request, metric in configure_frozen_metrics(cfg, configured):
+    for request, metric in configured:
+        if isinstance(metric, Exception):
+            raise metric
         if isinstance(metric, BradleyTerryMetric):
+            if not metric.baseline_model:
+                raise ValueError("Set the metric's baseline_model")
             ratings.append((request.name or request.metric, metric))
         else:
             observed.append((request, metric))
