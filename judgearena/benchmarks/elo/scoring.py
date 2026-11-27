@@ -352,7 +352,8 @@ def frozen_metric_inputs(requests, *, ratings, methods, group_by=None):
     overrides = {
         method["name"]: {
             "fit_mode": "frozen",
-            "bootstrap_group": "split_group",
+            # Releases predating this field always resampled split_group.
+            "bootstrap_group": method.get("bootstrap_group", "split_group"),
             "n_bootstraps": method["n_bootstraps"],
         }
         for method in methods

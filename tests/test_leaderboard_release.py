@@ -164,6 +164,8 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
         tmp_path / p for p in ("release", "first", "entries")
     ]
     for frame in (battles, panel):
+        frame["session_id"] = "shared-session"
+        frame.pop("split_group")
         langs = frame.pop("lang")
         if group_by:
             frame[group_by] = langs.map({"en": "01", "de": "02"})
@@ -175,7 +177,16 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     for request in cfg.resolved_task.spec.protocol.scoring.metrics:
         if request.name in ("elo", "soft_elo"):
             request.parameters["n_bootstraps"] = 1 if request.name == "elo" else 2
+        if request.name == "soft_elo":
+            request.parameters["bootstrap_group"] = "session_id"
     create_release(cfg, battles, panel, release, version="v1", labels="judge")
+    manifest, ratings = load_release(release)
+    assert {m["name"]: m["bootstrap_group"] for m in manifest["rating_metrics"]} == {
+        "elo": "question_id",
+        "soft_elo": "session_id",
+    }
+    soft = ratings.loc[ratings.method == "soft_elo"]
+    assert soft.ci_low.eq(soft.ci_high).all()
 
     frozen = (release / "ratings.parquet").read_bytes()
     candidate = ModelArgs(name="Dummy/candidate", temperature=0.7)
@@ -184,6 +195,8 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     with pytest.raises(FileNotFoundError):
         add_submission(release, generated.parent, collection)
     first = evaluate(output, answers=generated.parent / "answers.parquet")
+    soft = first.loc[first.method == "soft_elo"]
+    assert soft.ci_low.eq(soft.ci_high).all()
     receipt = json.loads((output / "release.json").read_text())
     assert receipt["bootstrap_seed"] == 73
     assert receipt["n_bootstraps"] == {"elo": 1, "soft_elo": 2}

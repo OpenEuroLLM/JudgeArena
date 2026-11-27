@@ -84,7 +84,8 @@ def sample_battles(cfg, battles, settings, ratings):
             raise ValueError("Human releases require reference_pref")
         valid &= battles.reference_pref.between(0, 1)
     battles = battles.loc[valid].reset_index(drop=True)
-    battles["split_group"] = comparison_groups(battles)
+    if "split_group" not in battles:
+        battles["split_group"] = comparison_groups(battles)
     references = battles
     cap = settings.max_reference_comparisons
     if cap is not None and len(references) > cap:
@@ -114,13 +115,13 @@ def sample_battles(cfg, battles, settings, ratings):
     return references, panel
 
 
-def reference_intervals(scoring, *, baseline, bootstraps, seed):
+def reference_intervals(scoring, *, baseline, bootstraps, seed, group_col):
     """Resample whole prompt groups, rejecting unidentified bootstrap fits."""
     from judgearena.benchmarks.elo.rating import fit_bradley_terry, resample_clusters
 
     models = set(scoring.model_a) | set(scoring.model_b)
-    scoring = scoring[["model_a", "model_b", "reference_pref", "split_group"]]
-    clusters = list(scoring.groupby("split_group", sort=True).indices.values())
+    clusters = list(scoring.groupby(group_col, sort=True).indices.values())
+    scoring = scoring[["model_a", "model_b", "reference_pref"]]
     rng = np.random.default_rng(seed)
     samples = []
     for positions in resample_clusters(clusters, bootstraps, rng):

@@ -170,7 +170,6 @@ def validate_release_inputs(battles, panel, *, version, labels):
         "model_b",
         "completion_a",
         "completion_b",
-        "split_group",
     }
     for name, frame in (("references", battles), ("panel", panel)):
         missing = required - set(frame)
@@ -224,7 +223,11 @@ def reference_rating_table(outcomes, configured, *, seed, group_by=None):
             values = fit_reference_ratings(scoring, baseline_model=baseline)
             distribution = (
                 reference_intervals(
-                    scoring, baseline=baseline, bootstraps=bootstraps, seed=seed
+                    scoring,
+                    baseline=baseline,
+                    bootstraps=bootstraps,
+                    seed=seed,
+                    group_col=metric.bootstrap_group,
                 )
                 if bootstraps
                 else None
@@ -293,7 +296,7 @@ def create_release(
 ):
     """Freeze a curated graph and panel, using human labels or the configured judge.
 
-    Frames use the adapter comparison columns plus split_group. The panel
+    Frames use the adapter comparison columns. The panel
     also identifies opponent_model/opponent_slot. Curation decides the sample;
     publication never silently prunes unsupported models or changes the panel.
     """
@@ -307,12 +310,33 @@ def create_release(
     configured, observed_metrics = (
         configured_metrics(cfg) if metrics is None else metrics
     )
+    if any(
+        metric.n_bootstraps and metric.bootstrap_group == "question_id"
+        for _, metric in configured
+    ):
+        # Recorded battles use instruction_index when the adapter has no question_id.
+        def with_question_id(frame):
+            if "question_id" in frame:
+                return frame
+            return frame.assign(
+                question_id=frame.get("instruction_index", frame.battle_id)
+            )
+
+        battles, panel = with_question_id(battles), with_question_id(panel)
     requests = {
         request.name or request.metric: request
         for request in cfg.resolved_task.spec.protocol.scoring.metrics
     }
     rating_scopes = {None: configured}
     for name, metric in configured:
+        if metric.n_bootstraps and any(
+            metric.bootstrap_group not in frame
+            or frame[metric.bootstrap_group].isna().any()
+            for frame in (battles, panel)
+        ):
+            raise ValueError(
+                f"Bootstrap group {metric.bootstrap_group!r} must be present on every reference and panel row"
+            )
         for field in requests[name].breakdown_by:
             if field in {
                 "model",
@@ -415,6 +439,7 @@ def create_release(
                     "breakdown_by": list(requests[name].breakdown_by),
                     "baseline_model": metric.baseline_model,
                     "n_bootstraps": metric.n_bootstraps,
+                    "bootstrap_group": metric.bootstrap_group,
                 }
                 for name, metric in configured
             ],
