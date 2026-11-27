@@ -37,7 +37,7 @@ class Report(BaseModel, abc.ABC):
     def render(self, metrics: ConfiguredMetrics = ()) -> None: ...
 
     def to_dict(self) -> dict:
-        return self.model_dump(by_alias=True, exclude_none=True)
+        return self.model_dump(exclude_none=True)
 
     def save(self, path: str | Path) -> Path:
         from judgearena.artifacts import to_jsonable
@@ -52,8 +52,8 @@ class BattleReport(Report):
     """Metric results for pairwise and MT-Bench evaluations."""
 
     task: str
-    model_a: str = Field(serialization_alias="model_A")
-    model_b: str = Field(serialization_alias="model_B")
+    model_a: str
+    model_b: str
     judge_model: str
     metrics: dict[str, dict[str, object]]
     swap_mode: str | None = None
