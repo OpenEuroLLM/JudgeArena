@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
-from judgearena.artifacts.evaluation import load_evaluation
+from judgearena.artifacts.evaluation import load_evaluation, verify_files
 from judgearena.benchmarks.registry import resolve_benchmark
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.config import (
@@ -19,6 +20,39 @@ from judgearena.leaderboard.release import (
     load_manifest,
 )
 from judgearena.leaderboard.submissions import result_rows
+
+
+def _verify_release_answers(answers, model, identity):
+    path = Path(answers)
+    generated = path.parent / "generation.json"
+    receipt = path.parent / "release.json"
+    if generated.is_file():
+        source = json.loads(generated.read_text()).get("release")
+        if source is None:
+            raise ValueError("Saved generation has no leaderboard release identity")
+        if source != identity:
+            raise ValueError("Saved answers belong to a different leaderboard release")
+        return  # read_answers verifies the generation manifest and model settings.
+    if not receipt.is_file():
+        raise ValueError(
+            "Leaderboard answers require generation.json or a submission release.json"
+        )
+    saved = json.loads(receipt.read_text())
+    if any(saved.get(key) != value for key, value in identity.items()):
+        raise ValueError("Saved answers belong to a different leaderboard release")
+    files = saved.get("submission_files", {})
+    required = {"answers.parquet", "config.yaml"}
+    if path.name != "answers.parquet" or not required <= files.keys():
+        raise ValueError("Submission receipt does not cover the saved answers")
+    verify_files(path.parent, {name: files[name] for name in required})
+    original = CandidateModelArgs.model_validate(
+        yaml.safe_load((path.parent / "config.yaml").read_text())["model"]
+    )
+    if (
+        original.name != model.name
+        or original.evaluated_generation_kwargs() != model.evaluated_generation_kwargs()
+    ):
+        raise ValueError("Saved answers have different model generation settings")
 
 
 def evaluate_release(
@@ -49,13 +83,7 @@ def evaluate_release(
         model_outputs = model_outputs.loc[model_outputs.model == candidate.name]
     identity = {key: manifest[key] for key in ("version", "files")}
     if answers is not None:
-        generated_manifest = Path(answers).parent / "generation.json"
-        if generated_manifest.exists():
-            generated = json.loads(generated_manifest.read_text())
-            if generated.get("release") != identity:
-                raise ValueError(
-                    "Saved answers belong to a different leaderboard release"
-                )
+        _verify_release_answers(answers, cfg.model, identity)
     adapter = resolve_benchmark(cfg.resolved_task).adapter
     data, options = adapter.read_inputs(
         release, manifest, model_outputs=model_outputs, cfg=cfg

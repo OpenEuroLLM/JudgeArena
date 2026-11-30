@@ -155,6 +155,29 @@ def test_reference_rating_validation(arena, tmp_path, monkeypatch):
         guard.setattr(PreparedModel, "materialize", no_inference)
         replay = evaluate_release(release, candidate, tmp_path / "replay")
         pd.testing.assert_frame_equal(first, replay)
+    # A sampled panel must reuse both the ordinary answer order and calibration sample.
+    from judgearena.leaderboard.release import prepare_release
+    from judgearena.leaderboard.settings import LeaderboardSettings
+
+    values["protocol"]["baseline"] = {"strategy": "recorded_opponents"}
+    values["protocol"]["judge"]["calibration_size"] = 10
+    values["model"] = {"name": "Dummy/new-model"}
+    values["judge"]["swap_mode"] = "fixed"
+    direct_cfg = RunConfig(**values)
+    data = PreferenceData.from_battles(calibration.assign(instruction_index=range(12)))
+    direct, board, submitted = (
+        tmp_path / name for name in ("direct", "board", "submitted")
+    )
+    run_benchmark(direct_cfg, data=data, output_dir=direct)
+    with monkeypatch.context() as guard:
+        guard.setattr(PreparedModel, "materialize", no_inference)
+        prepare_release(direct_cfg, LeaderboardSettings(version="v1"), board, data=data)
+        evaluate_release(board, direct_cfg.model, submitted)
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(direct / "outcomes.parquet"),
+        pd.read_parquet(submitted / "outcomes.parquet"),
+    )
+
     battles = battles.copy()
     battles.loc[0, "reference_pref"] = None
     with pytest.raises(ValueError, match="reference_pref"):
@@ -236,7 +259,12 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     generated = evaluate(tmp_path / "generated", stage="generate")
     with pytest.raises(FileNotFoundError):
         add_submission(release, generated.parent, collection)
-    first = evaluate(output, answers=generated.parent / "answers.parquet")
+    answers = generated.parent / "answers.parquet"
+    loose = tmp_path / "answers.parquet"
+    loose.write_bytes(answers.read_bytes())
+    with pytest.raises(ValueError, match="generation.json"):
+        evaluate(output, answers=loose)
+    first = evaluate(output, answers=answers)
     soft = first.loc[first.method == "soft_elo"]
     assert soft.ci_low.eq(soft.ci_high).all()
     receipt = json.loads((output / "release.json").read_text())
@@ -416,7 +444,10 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
         ]
     )
     evaluate_release(
-        release, ModelArgs(name="candidate"), output, model_outputs=outputs
+        release,
+        ModelArgs(name="candidate", temperature=0),
+        output,
+        model_outputs=outputs,
     )
     frozen_ids = pd.read_parquet(release / "instructions.parquet").index.tolist()
     assert (
@@ -458,6 +489,8 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
         "--output",
         str(replay),
     ]
+    with pytest.raises(ValueError, match="different model generation settings"):
+        cli(command + ["--model.temperature", "0.8"])
     cli(command)
     assert metrics(replay) == metrics(output)
     for flag, error in (
@@ -599,6 +632,7 @@ def test_sampled_opponent_panel_replays_ordinary_run(arena, tmp_path, monkeypatc
     battles.loc[1, "instruction"] = battles.loc[0, "instruction"]
     battles.loc[0, "reference_pref"] = float("nan")
     battles.loc[2, "model_a"] = "rare"
+    battles.loc[5, ["completion_a", "completion_b"]] = "  "
     battles["session"] = "same-session"
     data = PreferenceData.from_battles(battles.drop(columns="split_group"))
     values = cfg.model_dump(exclude={"resolved_task"})
@@ -624,6 +658,7 @@ def test_sampled_opponent_panel_replays_ordinary_run(arena, tmp_path, monkeypatc
     monkeypatch.setattr(datasets, "load_task_data", lambda *_: data)
     monkeypatch.setattr(PreparedModel, "materialize", no_inference)
     prepare_release(cfg, LeaderboardSettings(version="v1"), release)
+    assert "b5" not in pd.read_parquet(release / "panel.parquet").battle_id.tolist()
     evaluate_release(release, cfg.model, replay)
     pd.testing.assert_frame_equal(
         pd.read_parquet(direct / "outcomes.parquet"),

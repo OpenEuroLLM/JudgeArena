@@ -118,12 +118,16 @@ def opponent_panel(rows):
 
 
 def recorded_battles(cfg, data):
-    """Expose session/prompt clusters when a configured metric requests them."""
+    """Keep usable recorded battles and attach split groups when a metric requests them."""
     from judgearena.datasets.data import PreferenceData
 
     if not isinstance(data, PreferenceData):
         raise ValueError("Recorded opponents require PreferenceData")
     battles = data.battles
+    valid = battles.model_a.ne(battles.model_b)
+    for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
+        valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))
+    battles = battles.loc[valid]
     if "split_group" not in battles and any(
         request.parameters.get("bootstrap_group") == "split_group"
         for request in cfg.resolved_task.spec.protocol.scoring.metrics
@@ -181,16 +185,14 @@ def prepare_reference_panel(
     from judgearena.benchmarks.elo.rating import eligible_reference_battles
 
     battles = recorded_battles(cfg, data)
-    valid = battles.model_a.ne(battles.model_b)
-    for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
-        valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))
+    references = battles
     if labels == "human":
-        valid &= (
+        labeled = (
             battles.reference_pref.between(0, 1)
             if "reference_pref" in battles
-            else False
+            else pd.Series(False, index=battles.index)
         )
-    references = battles.loc[valid]
+        references = battles.loc[labeled]
     if ratings and references.empty:
         raise ValueError("Frozen ratings require usable reference battles")
     cap = max_reference_comparisons

@@ -233,6 +233,9 @@ def validate_recorded_inputs(battles, panel, labels):
     if not panel.opponent_slot.isin(["a", "b"]).all():
         raise ValueError("Panel opponent_slot must be a or b")
     for row in panel.itertuples():
+        answer = getattr(row, f"completion_{row.opponent_slot}")
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("Panel opponent has an empty answer")
         if row.opponent_model != getattr(row, f"model_{row.opponent_slot}"):
             raise ValueError("Panel opponent does not match its selected slot")
     if labels == "human" and (
