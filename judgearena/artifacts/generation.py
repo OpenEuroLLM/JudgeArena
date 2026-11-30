@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from judgearena.artifacts import filenames
 from judgearena.artifacts.evaluation import file_checksum, verify_files
-from judgearena.artifacts.run import ANSWERS_FILENAME, read_metric_data
+from judgearena.artifacts.run import read_metric_data
 from judgearena.datasets.data import restore_nested_columns
 
 if TYPE_CHECKING:
@@ -25,9 +26,9 @@ def save_generation(
     """Save answers keyed by instruction index and return the generation manifest path."""
     folder = Path(folder)
     answers.rename_axis("instruction_index").reset_index().to_parquet(
-        folder / ANSWERS_FILENAME, index=False
+        folder / filenames.ANSWERS, index=False
     )
-    instructions.to_parquet(folder / "instructions.parquet")
+    instructions.to_parquet(folder / filenames.INSTRUCTIONS)
     payload = dict(
         schema_version=1,
         model=cfg.model.name,
@@ -35,10 +36,10 @@ def save_generation(
         files={
             str(p.relative_to(folder)): file_checksum(p)
             for p in folder.rglob("*")
-            if p.is_file() and p.suffix != ".log" and p != folder / "generation.json"
+            if p.is_file() and p.suffix != ".log" and p != folder / filenames.GENERATION
         },
     )
-    target = folder / "generation.json"
+    target = folder / filenames.GENERATION
     target.write_text(json.dumps(payload, indent=2) + "\n")
     return target
 
@@ -48,21 +49,21 @@ def read_answers(
 ) -> pd.DataFrame:
     """Read one completion per selected instruction and verify any generation manifest."""
     path = Path(path)
-    manifest = path.parent / "generation.json"
+    manifest = path.parent / filenames.GENERATION
     if manifest.exists():
         saved = json.loads(manifest.read_text())
         if (
             saved.get("schema_version") != 1
-            or not {ANSWERS_FILENAME, "instructions.parquet", "config.yaml"}
+            or not {filenames.ANSWERS, filenames.INSTRUCTIONS, filenames.CONFIG}
             <= saved.get("files", {}).keys()
         ):
             raise ValueError("Incomplete generation manifest")
         verify_files(path.parent, saved["files"])
-        if path.name != ANSWERS_FILENAME:
-            raise ValueError(f"Generation manifest requires {ANSWERS_FILENAME}")
+        if path.name != filenames.ANSWERS:
+            raise ValueError(f"Generation manifest requires {filenames.ANSWERS}")
         if saved["model"] != cfg.model.name:
             raise ValueError("Saved answers belong to a different model")
-        original = pd.read_parquet(path.parent / "instructions.parquet")
+        original = pd.read_parquet(path.parent / filenames.INSTRUCTIONS)
         if original.to_json(orient="split") != instructions.to_json(orient="split"):
             raise ValueError("Saved answers belong to different instructions")
     answers = read_metric_data(path)

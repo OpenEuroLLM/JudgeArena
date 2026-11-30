@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
+from judgearena.artifacts import filenames
 from judgearena.artifacts.metadata import to_jsonable
 
 if TYPE_CHECKING:
@@ -69,7 +70,7 @@ def finish_evaluation(
     Call after saving the run's artifacts; checksums capture their final contents.
     """
     output = Path(output_dir).resolve()
-    paths = {"config": output / "config.yaml", **artifacts}
+    paths = {"config": output / filenames.CONFIG, **artifacts}
     if not {"report", "metric_data"} <= paths.keys():
         raise ValueError("Evaluation requires report and metric_data artifacts")
     # Relative paths keep the manifest usable when the run directory is copied.
@@ -87,11 +88,15 @@ def finish_evaluation(
             str(path.relative_to(output)): file_checksum(path)
             for path in sorted(output.rglob("*"))
             if path.is_file()
-            and path not in {output / "evaluation.json", output / "release.json"}
+            and path
+            not in {
+                output / filenames.EVALUATION,
+                output / filenames.SUBMISSION_RECEIPT,
+            }
             and path.suffix != ".log"
         },
     }
-    target = output / "evaluation.json"
+    target = output / filenames.EVALUATION
     target.write_text(json.dumps(to_jsonable(payload), indent=2) + "\n")
     return target
 

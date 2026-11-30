@@ -21,7 +21,9 @@ from judgearena.leaderboard.evaluate import evaluate_release
 from judgearena.leaderboard.release import (
     create_release,
     load_release,
+    prepare_release,
 )
+from judgearena.leaderboard.settings import LeaderboardSettings
 from judgearena.leaderboard.submissions import add_submission, submission_table
 from judgearena.models import PreparedModel
 from judgearena.tasks.registry import load_tasks
@@ -107,6 +109,16 @@ def arena(tmp_path):
 
 def test_reference_rating_validation(arena, tmp_path, monkeypatch):
     cfg, battles, panel = arena
+    output = tmp_path / "generation-only"
+    with pytest.raises(ValueError, match="leaderboard evaluate --stage generate"):
+        create_release(
+            cfg.model_copy(update={"stage": "generate"}),
+            battles,
+            panel,
+            output,
+            version="v1",
+        )
+    assert not output.exists()
     values = cfg.model_dump(exclude={"resolved_task"})
     values["protocol"]["judge"].update(
         calibrate_temperature=True, calibration_min_battles=0
@@ -417,6 +429,17 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
     create = ["leaderboard", "create", "--config", str(path)]
     path.write_text(yaml.safe_dump(config))
     release, output = tmp_path / "release", tmp_path / "first"
+    with pytest.raises(ValueError, match="leaderboard evaluate --stage generate"):
+        cli([*create, "--stage", "generate", "--output", str(release)])
+    generation = RunConfig(
+        task=config["task"],
+        stage="generate",
+        model={"name": "Dummy/candidate", "baseline": "b"},
+    )
+    with pytest.raises(ValueError, match="leaderboard evaluate --stage generate"):
+        prepare_release(
+            generation, LeaderboardSettings(version="v1"), release, data=data
+        )
     cli([*create, "--output", str(release)])
     assignments = pd.read_parquet(release / "baselines.parquet")
     assert assignments.groupby("instruction_index").model.apply(set).to_dict() == {

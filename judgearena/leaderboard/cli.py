@@ -7,7 +7,7 @@ import pandas as pd
 
 from judgearena.config import PreparationConfig, resolve_cli_config
 from judgearena.leaderboard.evaluate import evaluate_release
-from judgearena.leaderboard.release import prepare_release
+from judgearena.leaderboard.release import prepare_release, require_evaluation_stage
 from judgearena.leaderboard.settings import LeaderboardSettings
 from judgearena.leaderboard.submissions import add_submission, submission_table
 
@@ -81,10 +81,7 @@ def run_leaderboard_command(argv: list[str]) -> None:
         declaration = resolve_cli_config(
             overrides, config_path=args.config, settings_cls=LeaderboardCreateConfig
         )
-        if declaration.get("stage", "evaluate") != "evaluate":
-            raise ValueError(
-                "Use leaderboard evaluate --stage generate for generation-only runs"
-            )
+        require_evaluation_stage(declaration.get("stage", "evaluate"))
         settings = LeaderboardSettings.model_validate(
             declaration.pop("leaderboard", {})
         )

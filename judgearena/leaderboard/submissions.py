@@ -12,6 +12,7 @@ import pandas as pd
 import yaml
 from filelock import FileLock
 
+from judgearena.artifacts import filenames
 from judgearena.artifacts.evaluation import (
     load_evaluation,
     metric_data_checksum,
@@ -66,7 +67,7 @@ def add_submission(
     """Verify a submission and record one entry per model, accepting equivalent replays."""
     manifest = load_manifest(Path(release))
     submission, collection = Path(submission), Path(collection)
-    receipt = json.loads((submission / "release.json").read_text())
+    receipt = json.loads((submission / filenames.SUBMISSION_RECEIPT).read_text())
     if any(receipt.get(key) != manifest[key] for key in ("version", "files")):
         raise ValueError("Submission belongs to a different release")
     intervals = bootstrap_settings(manifest)
@@ -75,9 +76,9 @@ def add_submission(
     if not files:
         raise ValueError("Submission has no artifact checksums; replay it first")
     verify_files(submission, files)
-    if "evaluation.json" not in files:
+    if filenames.EVALUATION not in files:
         raise ValueError("Submission has no evaluation manifest; replay it first")
-    evaluation = load_evaluation(submission / "evaluation.json")
+    evaluation = load_evaluation(submission / filenames.EVALUATION)
     result = {"model": evaluation["model"], "metrics": evaluation["metrics"]}
     config_path = evaluation["artifacts"]["config"]
     outcomes_hash = metric_data_checksum(
@@ -188,8 +189,8 @@ def submission_table(
         raise ValueError("Select overall or a breakdown, not both")
     entries = _entries(collection, manifest)
     results = [("submission", entry["result"]) for entry in entries]
-    if "results.json" in manifest["files"]:
-        observed = json.loads((Path(release) / "results.json").read_text())
+    if filenames.RESULTS in manifest["files"]:
+        observed = json.loads((Path(release) / filenames.RESULTS).read_text())
         for model, metrics in observed.get("observed_reference_metrics", {}).items():
             results.append(
                 ("historical_reference", {"model": model, "metrics": metrics})

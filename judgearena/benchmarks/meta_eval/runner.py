@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from judgearena.artifacts import (
+    filenames,
     prepare_run_directory,
     read_metric_data,
     run_logging,
@@ -76,20 +77,20 @@ class PreparedMetaEval:
 
     def save(self, directory: Path) -> None:
         """Write the reference pool and ordered selection into an existing directory."""
-        write_annotations(self.reference_pool, directory / "reference_pool.parquet")
+        write_annotations(self.reference_pool, directory / filenames.REFERENCE_POOL)
         # Ranking metrics use the whole pool; the judge sees only these ordered IDs.
         selection = dict(
             models=self.models,
             languages=self.languages,
             battle_ids=self.sample.battle_id.astype(str).tolist(),
         )
-        (directory / "selection.json").write_text(json.dumps(selection) + "\n")
+        (directory / filenames.SELECTION).write_text(json.dumps(selection) + "\n")
 
     @classmethod
     def load(cls, directory: Path) -> PreparedMetaEval:
         """Restore a saved pool and select its sample in the recorded order."""
-        pool = read_metric_data(directory / "reference_pool.parquet")
-        selection = json.loads((directory / "selection.json").read_text())
+        pool = read_metric_data(directory / filenames.REFERENCE_POOL)
+        selection = json.loads((directory / filenames.SELECTION).read_text())
         sample = pool.set_index(pool.battle_id.astype(str)).loc[selection["battle_ids"]]
         return cls(
             selection["models"],
@@ -221,9 +222,9 @@ def run_meta_eval(
     )
     judge = build_judge(cfg, default_temperature=default_temperature)
     annotations, outcomes, judgment_metadata = judge_comparisons(judge, comparisons)
-    write_annotations(annotations, result_dir / "annotations.parquet")
+    write_annotations(annotations, result_dir / filenames.ANNOTATIONS)
     metric_battles = reference_scoring_battles(prepared.reference_pool, outcomes)
-    write_annotations(metric_battles, result_dir / "battles.parquet")
+    write_annotations(metric_battles, result_dir / filenames.BATTLES)
     metric_results = calculate_metrics(
         metric_battles,
         metrics,
@@ -242,7 +243,7 @@ def run_meta_eval(
     )
     results = report.to_dict()
     report.render(metrics)
-    result_path = report.save(result_dir / "results.json")
+    result_path = report.save(result_dir / filenames.RESULTS)
     write_run_metadata_safely(
         task=cfg.resolved_task,
         output_dir=result_dir,
@@ -262,8 +263,8 @@ def run_meta_eval(
         model=cfg.judge.model,
         artifacts={
             "report": result_path,
-            "metric_data": result_dir / "battles.parquet",
-            "annotations": result_dir / "annotations.parquet",
+            "metric_data": result_dir / filenames.BATTLES,
+            "annotations": result_dir / filenames.ANNOTATIONS,
         },
     )
     return (

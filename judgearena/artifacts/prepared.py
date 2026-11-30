@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import pandas as pd
 
-from judgearena.artifacts import to_jsonable
+from judgearena.artifacts import filenames, to_jsonable
 from judgearena.artifacts.run import read_metric_data, write_annotations
 from judgearena.battles import (
     preference_values,
@@ -93,7 +93,7 @@ def save_scoring_references(
             references.assign(reference_pref=references[pref_col])
         )
         write_annotations(
-            scoring_reference_rows(references), output / "scoring_references.parquet"
+            scoring_reference_rows(references), output / filenames.SCORING_REFERENCES
         )
 
 
@@ -108,7 +108,7 @@ def reference_outcomes(
     annotations, outcomes, _ = judge_comparisons(
         cfg, prepare_reference_comparisons(battles)
     )
-    write_annotations(annotations, output / "annotations.parquet")
+    write_annotations(annotations, output / filenames.ANNOTATIONS)
     return outcomes
 
 
@@ -156,10 +156,10 @@ def write_completion_inputs(
             outcomes = reference_outcomes(cfg, references, stage, labels=labels)
             save_scoring_references(stage, outcomes, observed, pref_col="pref")
             if labels == "judge":
-                write_annotations(outcomes, stage / "outcomes.parquet")
+                write_annotations(outcomes, stage / filenames.OUTCOMES)
             if ratings:
                 table = fit_panel_ratings(outcomes, scopes, seed=cfg.run.seed)
-                table.to_parquet(stage / "ratings.parquet", index=False)
+                table.to_parquet(stage / filenames.RATINGS, index=False)
                 models = sorted(set(models) | set(table.model))
     elif ratings:
         raise ValueError("Frozen ratings require labeled reference battles")
@@ -169,7 +169,7 @@ def write_completion_inputs(
         prepare_independent_judge(cfg, data, instructions)
     else:
         data = preload_model_outputs(data, plan.unique_models)
-    instructions.to_parquet(stage / "instructions.parquet")
+    instructions.to_parquet(stage / filenames.INSTRUCTIONS)
     if plan is not None:
         outputs = []
         for model, answers in prepare_baseline_answers(cfg, data, instructions, plan):
@@ -177,11 +177,11 @@ def write_completion_inputs(
                 raise ValueError(f"Missing baseline answers for {model}")
             outputs.append(answers.rename_axis("instruction_index").reset_index())
         pd.concat(outputs, ignore_index=True).to_parquet(
-            stage / "model_outputs.parquet", index=False
+            stage / filenames.MODEL_OUTPUTS, index=False
         )
         plan.baseline_by_index.rename("model").rename_axis(
             "instruction_index"
-        ).reset_index().to_parquet(stage / "baselines.parquet", index=False)
+        ).reset_index().to_parquet(stage / filenames.BASELINES, index=False)
     return cfg, dict(
         input="baseline" if plan is not None else "independent",
         labels=labels or "judge",
@@ -254,10 +254,10 @@ def import_recorded_panel(
         raise ValueError(
             "Choose either model.baseline or a leaderboard opponent panel."
         )
-    battles = pd.read_parquet(panel_dir / "reference_battles.parquet")
-    panel = pd.read_parquet(panel_dir / "panel.parquet")
-    instructions = panel_dir / "instructions.parquet"
-    heldout = panel_dir / "heldout_battles.parquet"
+    battles = pd.read_parquet(panel_dir / filenames.REFERENCE_BATTLES)
+    panel = pd.read_parquet(panel_dir / filenames.PANEL)
+    instructions = panel_dir / filenames.INSTRUCTIONS
+    heldout = panel_dir / filenames.HELDOUT_BATTLES
     return write_recorded_inputs(
         cfg,
         battles,
@@ -364,9 +364,9 @@ def write_recorded_inputs(
     rating_scopes, methods = reference_scopes(cfg, battles, panel, configured)
     cfg = freeze_preference_temperature(cfg, battles, rng=calibration_rng)
     if instructions is not None:
-        instructions.to_parquet(output / "instructions.parquet")
-    battles.to_parquet(output / "reference_battles.parquet", index=False)
-    panel.to_parquet(output / "panel.parquet", index=False)
+        instructions.to_parquet(output / filenames.INSTRUCTIONS)
+    battles.to_parquet(output / filenames.REFERENCE_BATTLES, index=False)
+    panel.to_parquet(output / filenames.PANEL, index=False)
     if labels is None:
         return cfg, dict(
             input="graph",
@@ -396,7 +396,7 @@ def write_recorded_inputs(
         )
         for model in model_names
     }
-    (output / "results.json").write_text(
+    (output / filenames.RESULTS).write_text(
         json.dumps(
             to_jsonable(
                 {
@@ -409,11 +409,11 @@ def write_recorded_inputs(
         + "\n"
     )
     save_scoring_references(output, outcomes, observed_metrics, pref_col="pref")
-    write_annotations(outcomes, output / "outcomes.parquet")
+    write_annotations(outcomes, output / filenames.OUTCOMES)
     if not ratings.empty:
-        ratings.to_parquet(output / "ratings.parquet", index=False)
+        ratings.to_parquet(output / filenames.RATINGS, index=False)
     if heldout is not None:
-        heldout.to_parquet(output / "heldout_battles.parquet", index=False)
+        heldout.to_parquet(output / filenames.HELDOUT_BATTLES, index=False)
     return cfg, dict(
         input="graph",
         labels=labels,
@@ -445,25 +445,25 @@ def read_answer_inputs(
     options: dict[str, Any] = {}
     if manifest.get("input") in {"independent", "baseline"}:
         instructions = restore_nested_columns(
-            pd.read_parquet(release / "instructions.parquet")
+            pd.read_parquet(release / filenames.INSTRUCTIONS)
         )
         if manifest["input"] == "baseline":
             baselines = restore_nested_columns(
-                pd.read_parquet(release / "model_outputs.parquet")
+                pd.read_parquet(release / filenames.MODEL_OUTPUTS)
             )
             model_outputs = pd.concat(
                 [baselines] + ([model_outputs] if model_outputs is not None else []),
                 ignore_index=True,
             )
-            assignments = pd.read_parquet(release / "baselines.parquet").set_index(
+            assignments = pd.read_parquet(release / filenames.BASELINES).set_index(
                 "instruction_index"
             )["model"]
             options["baseline_plan"] = BaselinePlan.per_row(assignments)
     else:
-        rows = restore_nested_columns(pd.read_parquet(release / "panel.parquet"))
-        if "instructions.parquet" in manifest["files"]:
+        rows = restore_nested_columns(pd.read_parquet(release / filenames.PANEL))
+        if filenames.INSTRUCTIONS in manifest["files"]:
             instructions = restore_nested_columns(
-                pd.read_parquet(release / "instructions.parquet")
+                pd.read_parquet(release / filenames.INSTRUCTIONS)
             )
             panel = opponent_panel(rows.reset_index(drop=True))
         else:
@@ -501,8 +501,8 @@ def read_answer_inputs(
                 group_by=manifest.get("group_by", "lang"),
             )
             options["metrics"] = metrics
-        if "scoring_references.parquet" in manifest["files"]:
-            references = read_metric_data(release / "scoring_references.parquet")
+        if filenames.SCORING_REFERENCES in manifest["files"]:
+            references = read_metric_data(release / filenames.SCORING_REFERENCES)
             shared: dict[str, object] = {"reference_battles": references}
             if "baseline_plan" not in options:
                 shared["references"] = sorted(

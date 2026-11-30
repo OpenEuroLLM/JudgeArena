@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
+from judgearena.artifacts import filenames
 from judgearena.artifacts.evaluation import file_checksum as checksum
 from judgearena.artifacts.evaluation import verify_files
 from judgearena.artifacts.prepared import (
@@ -43,7 +44,7 @@ def bootstrap_settings(manifest: dict[str, Any]) -> dict[str, Any]:
 def load_manifest(path: str | Path) -> dict[str, Any]:
     """Load the release declaration after verifying all files listed in its manifest."""
     path = Path(path)
-    manifest = json.loads((path / "manifest.json").read_text())
+    manifest = json.loads((path / filenames.RELEASE_MANIFEST).read_text())
     if manifest["schema_version"] != 2:
         raise ValueError("Unsupported leaderboard schema version")
     verify_files(path, manifest["files"])
@@ -75,7 +76,7 @@ def release_directory(destination: str | Path) -> Iterator[Path]:
 
 def write_manifest(cfg: RunConfig, output: Path, **metadata: Any) -> dict[str, Any]:
     """Save the execution config and record checksums relative to the release root."""
-    prepare_run_directory(cfg, output / "execution", attach_log=False)
+    prepare_run_directory(cfg, output / filenames.EXECUTION_DIR, attach_log=False)
     manifest = dict(
         schema_version=2,
         **metadata,
@@ -88,8 +89,18 @@ def write_manifest(cfg: RunConfig, output: Path, **metadata: Any) -> dict[str, A
             if p.is_file()
         },
     )
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / filenames.RELEASE_MANIFEST).write_text(
+        json.dumps(manifest, indent=2) + "\n"
+    )
     return manifest
+
+
+def require_evaluation_stage(stage: str) -> None:
+    """A submission can generate answers once the release exists."""
+    if stage != "evaluate":
+        raise ValueError(
+            "Use leaderboard evaluate --stage generate for generation-only runs"
+        )
 
 
 def prepare_release(
@@ -101,6 +112,7 @@ def prepare_release(
     data: CompletionData | None = None,
 ) -> dict[str, Any]:
     """Publish the task inputs, optionally importing a curated panel from the candidate directory."""
+    require_evaluation_stage(cfg.stage)
     options = settings.model_dump(exclude={"version"}, exclude_unset=True)
     with release_directory(output) as stage:
         if candidate is None:
@@ -128,6 +140,7 @@ def create_release(
     **options: Any,
 ) -> dict[str, Any]:
     """Publish a recorded panel curated outside JudgeArena."""
+    require_evaluation_stage(cfg.stage)
     if not version:
         raise ValueError("A release requires a version")
     preparation = options.pop("preparation", None)

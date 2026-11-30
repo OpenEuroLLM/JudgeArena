@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
+from judgearena.artifacts import filenames
 from judgearena.battles import hard_preferences, has_support
 from judgearena.benchmarks.elo.rating import (
     fit_reference_ratings,
@@ -240,8 +241,8 @@ def fit_panel_ratings(
 
 def read_reference_ratings(path: Path, manifest: Mapping[str, Any]) -> pd.DataFrame:
     """Load frozen scales, retaining group identities in older CSV releases."""
-    if "ratings.parquet" in manifest["files"]:
-        return pd.read_parquet(path / "ratings.parquet")
+    if filenames.RATINGS in manifest["files"]:
+        return pd.read_parquet(path / filenames.RATINGS)
     group_by = manifest.get("group_by")
     converters = {}
     if group_by:
@@ -249,7 +250,7 @@ def read_reference_ratings(path: Path, manifest: Mapping[str, Any]) -> pd.DataFr
         values = {str(value): value for value in manifest["groups"]}
         converters[group_by] = values.__getitem__
     return (
-        pd.read_csv(path / "ratings.csv", converters=converters)
-        if "ratings.csv" in manifest["files"]
+        pd.read_csv(path / filenames.RATINGS_CSV, converters=converters)
+        if filenames.RATINGS_CSV in manifest["files"]
         else pd.DataFrame(columns=["method", "model", "rating"])
     )

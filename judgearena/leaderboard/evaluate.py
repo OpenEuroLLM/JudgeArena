@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 import yaml
 
+from judgearena.artifacts import filenames
 from judgearena.artifacts.evaluation import load_evaluation, verify_files
-from judgearena.artifacts.run import ANSWERS_FILENAME
 from judgearena.benchmarks.registry import resolve_benchmark
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.config import (
@@ -34,8 +34,8 @@ def _verify_release_answers(
 ) -> None:
     """Bind saved answers to the release version and file checksums before replay."""
     path = Path(answers)
-    generated = path.parent / "generation.json"
-    receipt = path.parent / "release.json"
+    generated = path.parent / filenames.GENERATION
+    receipt = path.parent / filenames.SUBMISSION_RECEIPT
     if generated.is_file():
         source = json.loads(generated.read_text()).get("release")
         if source is None:
@@ -51,11 +51,11 @@ def _verify_release_answers(
     if any(saved.get(key) != value for key, value in identity.items()):
         raise ValueError("Saved answers belong to a different leaderboard release")
     files = saved.get("submission_files", {})
-    required = {ANSWERS_FILENAME, "config.yaml"}
-    if path.name != ANSWERS_FILENAME or not required <= files.keys():
+    required = {filenames.ANSWERS, filenames.CONFIG}
+    if path.name != filenames.ANSWERS or not required <= files.keys():
         raise ValueError("Submission receipt does not cover the saved answers")
     verify_files(path.parent, {name: files[name] for name in required})
-    original = yaml.safe_load((path.parent / "config.yaml").read_text())
+    original = yaml.safe_load((path.parent / filenames.CONFIG).read_text())
     if original["model"]["name"] != model.name:
         raise ValueError("Saved answers belong to a different model")
 
@@ -83,7 +83,8 @@ def evaluate_release(
     if not candidate.name or candidate.name in manifest.get("model_names", []):
         raise ValueError("Submission needs a new model/checkpoint name")
     prepared = load_config(
-        release / "execution/config.yaml", settings_cls=PreparationConfig
+        release / filenames.EXECUTION_DIR / filenames.CONFIG,
+        settings_cls=PreparationConfig,
     )
     cfg = prepared.for_submission(candidate, stage=stage, answers=answers)
     if store_root is not None:
@@ -112,7 +113,7 @@ def evaluate_release(
         if error:
             raise ValueError(f"Cannot submit {name}: {error}")
     output = result_path.parent
-    (output / "release.json").write_text(
+    (output / filenames.SUBMISSION_RECEIPT).write_text(
         json.dumps(
             dict(
                 version=manifest["version"],
