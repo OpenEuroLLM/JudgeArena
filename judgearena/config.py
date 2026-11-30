@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal, overload
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -33,13 +34,17 @@ from judgearena.tasks.schema import (
     DatasetSpec,
     MetaEvalProtocol,
     OfficialOutputsBaseline,
+    PairwiseJudgeSpec,
     ProtocolSpec,
     ResolvedTaskSpec,
     SingleAnswerProtocol,
     TaskProvenance,
     TaskSpec,
 )
+from judgearena.tasks.schema.pairwise import JudgeSpec
 from judgearena.utils.extensions import resolve_component_paths
+
+RunStage = Literal["evaluate", "generate"]
 
 logger = get_logger(__name__)
 
@@ -148,7 +153,7 @@ class CandidateModelArgs(BaseModel):
     vLLM ``{"tensor_parallel_size": 2, "gpu_memory_utilization": 0.9}``."""
 
     def evaluated_generation_kwargs(self) -> dict[str, object]:
-        """Kwargs for model A / the evaluated model."""
+        """Build the backend generation arguments recorded for the evaluated checkpoint."""
         kwargs: dict[str, object] = dict(self.engine_kwargs)
         if self.sampling_kwargs:
             kwargs["sampling_kwargs"] = self.sampling_kwargs
@@ -176,7 +181,10 @@ class ModelArgs(CandidateModelArgs):
 
     @field_validator("baseline")
     @classmethod
-    def _validate_baseline(cls, value):
+    def _validate_baseline(
+        cls, value: str | list[str] | None
+    ) -> str | list[str] | None:
+        """Return one model ID or a list of distinct baseline IDs."""
         if value is not None:
             opponents = [value] if isinstance(value, str) else value
             if not opponents or any(not name.strip() for name in opponents):
@@ -498,7 +506,7 @@ class RunConfig(BaseSettings):
     model: ModelArgs = Field(default_factory=ModelArgs)
     """Model(s) under evaluation and their generation settings."""
 
-    stage: Literal["evaluate", "generate"] = "evaluate"
+    stage: RunStage = "evaluate"
     """Generate answers only, or run the complete evaluation."""
 
     answers: Path | None = None
@@ -759,13 +767,22 @@ class RunConfig(BaseSettings):
         )
 
     @property
-    def preference_settings(self):
-        """Judge-owned preference conversion settings."""
-        return self.resolved_task.spec.protocol.judge
+    def resolved_protocol(self) -> ProtocolSpec:
+        """Return the task protocol after applying this run's overrides."""
+        assert self.resolved_task is not None
+        return self.resolved_task.spec.protocol
+
+    @property
+    def preference_settings(self) -> JudgeSpec:
+        """Return the task's judge settings, including preference conversion for pairwise tasks."""
+        return self.resolved_protocol.judge
 
     @property
     def preference_temperature(self) -> float | None:
-        return self.preference_settings.preference_temperature
+        """Return the pairwise judge's configured score-to-preference temperature."""
+        judge = self.preference_settings
+        assert isinstance(judge, PairwiseJudgeSpec)
+        return judge.preference_temperature
 
     def for_task(self, task: ResolvedTaskSpec | None) -> RunConfig:
         """Apply task defaults, retaining explicit settings (all saved settings on reload)."""
@@ -808,9 +825,13 @@ class PreparationConfig(RunConfig):
     _require_submission = False
 
     def for_submission(
-        self, candidate: CandidateModelArgs, *, stage="evaluate", answers=None
+        self,
+        candidate: CandidateModelArgs,
+        *,
+        stage: RunStage = "evaluate",
+        answers: str | Path | None = None,
     ) -> RunConfig:
-        """Bind the checkpoint to the role this task evaluates."""
+        """Use the submitted checkpoint as the judge for meta-evaluation or as the answer model otherwise."""
         values = self.model_dump()
         settings = candidate.model_dump(exclude_unset=True)
         if self.meta_eval is not None:
@@ -830,9 +851,13 @@ class PreparationConfig(RunConfig):
 
 
 def resolve_cli_config(
-    argv, *, config_path=None, settings_cls=RunConfig, allowed_sections=None
-):
-    """Resolve task/config/CLI values before command-specific model validation."""
+    argv: list[str],
+    *,
+    config_path: str | Path | None = None,
+    settings_cls: type[RunConfig] = RunConfig,
+    allowed_sections: Collection[str] | None = None,
+) -> dict[str, Any]:
+    """Merge task defaults, YAML and CLI overrides into the mapping a command validates."""
     overrides = CliSettingsSource(settings_cls, cli_parse_args=argv)()
     values = (
         _read_config(config_path, task_override=overrides.get("task"))
@@ -904,7 +929,17 @@ def _read_config(path: str | Path, *, task_override: str | None = None) -> dict:
     return data
 
 
-def load_config(path: str | Path, *, settings_cls=RunConfig) -> RunConfig:
+@overload
+def load_config(path: str | Path) -> RunConfig: ...
+
+
+@overload
+def load_config[C: RunConfig](path: str | Path, *, settings_cls: type[C]) -> C: ...
+
+
+def load_config(
+    path: str | Path, *, settings_cls: type[RunConfig] = RunConfig
+) -> RunConfig:
     """Load YAML; relative component and prompt paths start beside the YAML file."""
     return settings_cls(**_read_config(path))
 

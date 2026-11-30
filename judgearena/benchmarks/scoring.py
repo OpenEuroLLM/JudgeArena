@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from inspect import Parameter, signature
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import pandas as pd
@@ -30,6 +30,10 @@ from judgearena.utils.extensions import (
     python_reference,
 )
 
+if TYPE_CHECKING:
+    from judgearena.artifacts.prepared import ObservedMetrics
+    from judgearena.config import RunConfig
+
 logger = get_logger(__name__)
 
 
@@ -48,8 +52,13 @@ class MetricRequest(Protocol):
     """The request fields needed to construct and group one metric."""
 
     metric: str
+    name: str | None
     breakdown_by: tuple[str, ...]
-    parameters: Mapping[str, object]
+
+    @property
+    def parameters(self) -> Mapping[str, object]:
+        """Keyword arguments supplied to the metric constructor."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -105,7 +114,9 @@ _METRIC_TYPES: dict[str, type[_Metric]] = {
     "absolute_score": AbsoluteScoreMetric,
 }
 
-ConfiguredMetrics = tuple[tuple[MetricRequest, _Metric | Exception], ...]
+ConfiguredMetric = tuple[MetricRequest, _Metric | Exception]
+ConfiguredMetrics = tuple[ConfiguredMetric, ...]
+MetricRuntime = Mapping[str, Mapping[str, object]]
 
 
 def register_metric[T: type[_Metric]](name: str):
@@ -172,7 +183,11 @@ def build_metrics(
     parameter_overrides_by_metric: Mapping[str, Mapping[str, object]] | None = None,
     strict: bool = False,
 ) -> ConfiguredMetrics:
-    """Build metrics in order, retaining construction failures for the report."""
+    """Return request/metric pairs in request order, applying named parameter overrides.
+
+    With strict=True, raise the first construction error. By default each
+    failed request is paired with its exception so the report can include it.
+    """
     overrides = parameter_overrides_by_metric or {}
     configured: list[tuple[MetricRequest, _Metric | Exception]] = []
     for request in requests:
@@ -207,10 +222,10 @@ def _group_value(value: object) -> object:
 
 def calculate_metrics(
     battles: pd.DataFrame,
-    metrics: ConfiguredMetrics,
+    metrics: Sequence[ConfiguredMetric],
     *,
     runtime: Mapping[str, object] | None = None,
-    runtime_by_metric: Mapping[str, Mapping[str, object]] | None = None,
+    runtime_by_metric: MetricRuntime | None = None,
 ) -> dict[str, dict[str, object]]:
     """Supply accepted runtime keywords and record failures without losing annotations.
 
@@ -343,8 +358,19 @@ def render_metrics(
     return "\n\n".join(sections)
 
 
-def score_reference_model(cfg, metrics, outcomes, model, *, human=False):
-    """Score observed comparisons from one historical model's side."""
+def score_reference_model(
+    cfg: RunConfig,
+    metrics: ObservedMetrics,
+    outcomes: pd.DataFrame,
+    model: str,
+    *,
+    human: bool = False,
+) -> dict[str, dict[str, object]]:
+    """Return metric results keyed by request name for a historical model.
+
+    Supply comparisons containing both model names and their preferences. Set
+    human=True for human-labeled rows. Judge-labeled rows use cfg's judge settings.
+    """
     if not metrics:
         return {}
     frame = outcomes.loc[
@@ -357,6 +383,7 @@ def score_reference_model(cfg, metrics, outcomes, model, *, human=False):
             **pairwise_aliases(frame, model_is_a=frame.model_a == model),
         )
     else:
+        assert cfg.judge.model is not None
         frame = judged_battles(
             frame,
             evaluation_model=model,

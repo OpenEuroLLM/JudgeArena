@@ -32,6 +32,7 @@ from judgearena.prompts.registry import (
     group_judge_prompts,
     prompt_metadata,
 )
+from judgearena.tasks.schema import PairwiseJudgeSpec
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
@@ -300,6 +301,7 @@ def prepare_pairwise_judging(
     swap_mode = cfg.judge.swap_mode if swap_mode is None else swap_mode
     use_tqdm = cfg.run.use_tqdm if use_tqdm is None else use_tqdm
     spec = cfg.preference_settings
+    assert isinstance(spec, PairwiseJudgeSpec)
     if resolved_prompt.judging_mode == "single_answer":
         sample_columns = None
         if available_columns is not None:
@@ -357,7 +359,7 @@ def prepare_pairwise_judging(
         )
 
         temperature = preference_temperature
-        if calibrate_temperature:
+        if calibrate_temperature and reference_battles is not None:
             from judgearena.benchmarks.pairwise.calibration import (
                 calibrated_temperature,
             )
@@ -447,17 +449,30 @@ def judge_independent_comparisons(
 
 
 def judge_configured_comparisons(
-    cfg, comparisons, *, instructions=None, source_ids=None, preference_temperature=None
-):
-    """Use standard prompt routing, parser, answer orders and inference cache."""
+    cfg: RunConfig,
+    comparisons: pd.DataFrame,
+    *,
+    instructions: pd.DataFrame | None = None,
+    source_ids: pd.Series | None = None,
+    preference_temperature: float | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, object]]:
+    """Return raw annotations, scored outcomes and judgment metadata for indexed pairs.
+
+    Prompt routing uses instructions when supplied, otherwise the comparisons.
+    source_ids maps comparison IDs to routing rows. preference_temperature
+    overrides the configured scale for converting PairScore judgments.
+    """
     from judgearena.benchmarks.execution import build_judge
     from judgearena.evaluate import resolve_run_judge_prompt
 
     instructions = comparisons if instructions is None else instructions
+    assert cfg.resolved_task is not None
+    protocol = cfg.resolved_task.spec.protocol
+    assert protocol.runner == "pairwise"
     prompt = resolve_run_judge_prompt(
         cfg.resolved_task,
         cfg.judge,
-        multi_turn=cfg.resolved_task.spec.protocol.generation.mode == "multi_turn_chat",
+        multi_turn=protocol.generation.mode == "multi_turn_chat",
     )
     run, temperature = prepare_pairwise_judging(
         cfg,

@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 import pandas as pd
 import yaml
@@ -22,7 +24,8 @@ from judgearena.leaderboard.release import (
 )
 
 
-def _check_bootstrap(record, expected):
+def _check_bootstrap(record: dict[str, Any], expected: dict[str, Any]) -> None:
+    """Match per-method counts, including older receipts with one shared count."""
     if expected:
         counts = record.get("n_bootstraps")
         if isinstance(counts, int):
@@ -36,7 +39,8 @@ def _check_bootstrap(record, expected):
             )
 
 
-def _entries(collection, manifest):
+def _entries(collection: str | Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read a collection only if every entry matches the release and bootstrap settings."""
     entries = []
     for path in sorted(Path(collection).glob("*.json")):
         entry = json.loads(path.read_text())
@@ -47,7 +51,8 @@ def _entries(collection, manifest):
     return entries
 
 
-def _result_metrics(result):
+def _result_metrics(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Normalize breakdown order for comparisons between replayed submissions."""
     metrics = deepcopy(result["metrics"])
     for metric in metrics.values():
         for groups in metric.get("groups", {}).values():
@@ -55,7 +60,10 @@ def _result_metrics(result):
     return metrics
 
 
-def add_submission(release, submission, collection):
+def add_submission(
+    release: str | Path, submission: str | Path, collection: str | Path
+) -> Path:
+    """Verify a submission and record one entry per model, accepting equivalent replays."""
     manifest = load_manifest(Path(release))
     submission, collection = Path(submission), Path(collection)
     receipt = json.loads((submission / "release.json").read_text())
@@ -120,15 +128,18 @@ def add_submission(release, submission, collection):
     return target
 
 
-def _metric_columns(values):
-    # Flatten nested metric outputs for display; keep grouped results as separate rows.
+def _metric_columns(values: dict[str, Any]) -> dict[str, Any]:
+    """Flatten scalar metric values into columns, leaving groups for separate rows."""
     flat = pd.json_normalize(
         {k: v for k, v in values.items() if k != "groups"}
     ).to_dict("records")[0]
     return {k: v for k, v in flat.items() if not isinstance(v, (dict, list))}
 
 
-def _grouped_rows(result):
+def _grouped_rows(
+    result: dict[str, Any],
+) -> Iterator[tuple[str | None, dict[str, Any]]]:
+    """Yield (breakdown field, metric row) pairs, with None marking overall scores."""
     for name, metric in result["metrics"].items():
         identity = {"model": result["model"], "method": name}
         values = _metric_columns(metric)
@@ -146,7 +157,10 @@ def _grouped_rows(result):
                 )
 
 
-def result_rows(result, *, overall=False, breakdown=None):
+def result_rows(
+    result: dict[str, Any], *, overall: bool = False, breakdown: str | None = None
+) -> list[dict[str, Any]]:
+    """Select overall scores or a named breakdown from a single model’s metrics."""
     return [
         row
         for field, row in _grouped_rows(result)
@@ -155,15 +169,20 @@ def result_rows(result, *, overall=False, breakdown=None):
 
 
 def submission_table(
-    release,
-    collection,
+    release: str | Path,
+    collection: str | Path,
     *,
-    columns=None,
-    sort_by=None,
-    ascending=True,
-    overall=False,
-    breakdown=None,
-):
+    columns: list[str] | None = None,
+    sort_by: str | None = None,
+    ascending: bool = True,
+    overall: bool = False,
+    breakdown: str | None = None,
+) -> pd.DataFrame:
+    """Combine submissions, observed reference metrics, and frozen reference ratings.
+
+    Each row describes one model and method, either overall or for a single
+    breakdown value. Selecting a breakdown keeps its column in the result.
+    """
     manifest, references = load_release(Path(release))
     if overall and breakdown is not None:
         raise ValueError("Select overall or a breakdown, not both")
@@ -212,7 +231,11 @@ def submission_table(
     )
     if breakdown is not None and breakdown not in table:
         table[breakdown] = pd.Series(dtype=object)
-    order = [column for column in (breakdown, "method", "model") if column in table]
+    order = [
+        column
+        for column in (breakdown, "method", "model")
+        if column is not None and column in table
+    ]
     if sort_by is not None:
         if sort_by not in table:
             raise ValueError(f"Unknown table column: {sort_by}")
@@ -222,7 +245,7 @@ def submission_table(
     leading = [
         column
         for column in (breakdown, "method", "entry_type", "model")
-        if column in table
+        if column is not None and column in table
     ]
     if columns is None:
         columns = leading + [column for column in table if column not in leading]

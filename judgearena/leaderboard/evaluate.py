@@ -1,7 +1,10 @@
 """Run a submission with the release's frozen inputs and evaluation settings."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 import yaml
@@ -22,8 +25,14 @@ from judgearena.leaderboard.release import (
 )
 from judgearena.leaderboard.submissions import result_rows
 
+if TYPE_CHECKING:
+    from judgearena.config import RunStage
 
-def _verify_release_answers(answers, model, identity):
+
+def _verify_release_answers(
+    answers: str | Path, model: CandidateModelArgs, identity: dict[str, Any]
+) -> None:
+    """Bind saved answers to the release version and file checksums before replay."""
     path = Path(answers)
     generated = path.parent / "generation.json"
     receipt = path.parent / "release.json"
@@ -52,16 +61,20 @@ def _verify_release_answers(answers, model, identity):
 
 
 def evaluate_release(
-    release,
-    model,
-    output,
+    release: str | Path,
+    model: CandidateModelArgs | dict[str, Any],
+    output: str | Path,
     *,
-    model_outputs=None,
-    stage="evaluate",
-    answers=None,
-    store_root=None,
-):
-    """Vary candidate settings; delegate generation, judging and metrics to the runner."""
+    model_outputs: pd.DataFrame | None = None,
+    stage: RunStage = "evaluate",
+    answers: str | Path | None = None,
+    store_root: str | Path | None = None,
+) -> Path | pd.DataFrame:
+    """Run a candidate against frozen inputs and return its metric rows.
+
+    The generate stage returns the path to a generation manifest carrying the
+    release identity so the answers can be evaluated later.
+    """
     release = Path(release)
     manifest = load_manifest(release)
     if isinstance(model, CandidateModelArgs):
@@ -80,6 +93,7 @@ def evaluate_release(
     identity = {key: manifest[key] for key in ("version", "files")}
     if answers is not None:
         _verify_release_answers(answers, cfg.model, identity)
+    assert cfg.resolved_task is not None
     adapter = resolve_benchmark(cfg.resolved_task).adapter
     data, options = adapter.read_inputs(
         release, manifest, model_outputs=model_outputs, cfg=cfg

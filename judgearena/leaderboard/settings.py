@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class LeaderboardSettings(BaseModel):
+    """Identify the release and choose the label source and sampling cap for recorded battles."""
+
     model_config = ConfigDict(extra="forbid")
 
     version: str = Field(min_length=1)

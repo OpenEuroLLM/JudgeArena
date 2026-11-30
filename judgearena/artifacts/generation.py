@@ -1,7 +1,10 @@
 """Saved candidate answers for later evaluation, without judged metrics."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
@@ -9,8 +12,17 @@ from judgearena.artifacts.evaluation import file_checksum, verify_files
 from judgearena.artifacts.run import ANSWERS_FILENAME, read_metric_data
 from judgearena.datasets.data import restore_nested_columns
 
+if TYPE_CHECKING:
+    from judgearena.config import RunConfig
 
-def save_generation(folder, cfg, instructions, answers):
+
+def save_generation(
+    folder: str | Path,
+    cfg: RunConfig,
+    instructions: pd.DataFrame,
+    answers: pd.DataFrame,
+) -> Path:
+    """Save answers keyed by instruction index and return the generation manifest path."""
     folder = Path(folder)
     answers.rename_axis("instruction_index").reset_index().to_parquet(
         folder / ANSWERS_FILENAME, index=False
@@ -31,7 +43,10 @@ def save_generation(folder, cfg, instructions, answers):
     return target
 
 
-def read_answers(path, cfg, instructions):
+def read_answers(
+    path: str | Path, cfg: RunConfig, instructions: pd.DataFrame
+) -> pd.DataFrame:
+    """Read one completion per selected instruction and verify any generation manifest."""
     path = Path(path)
     manifest = path.parent / "generation.json"
     if manifest.exists():
@@ -52,7 +67,9 @@ def read_answers(path, cfg, instructions):
             raise ValueError("Saved answers belong to different instructions")
     answers = read_metric_data(path)
     if "messages" in answers:
-        answers["messages"] = restore_nested_columns(answers[["messages"]])["messages"]
+        answers["messages"] = restore_nested_columns(
+            answers.filter(items=["messages"])
+        )["messages"]
     if not {"instruction_index", "model", "completion"} <= set(answers):
         raise ValueError(
             "Saved answers require instruction_index, model and completion"

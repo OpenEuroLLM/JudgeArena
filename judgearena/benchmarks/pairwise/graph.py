@@ -1,7 +1,10 @@
 """Select graph comparisons and pair candidate answers with saved opponents."""
 
+from __future__ import annotations
+
 import hashlib
 import json
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -13,6 +16,12 @@ from judgearena.benchmarks.pairwise.comparisons import (
     select_rows,
 )
 from judgearena.tasks.schema import NoBaseline, RecordedOpponents
+
+if TYPE_CHECKING:
+    from judgearena.artifacts.prepared import LabelSource
+    from judgearena.benchmarks.elo.scoring import RatingMetrics
+    from judgearena.config import RunConfig, SamplingArgs
+    from judgearena.datasets.data import CompletionData
 
 
 def validate_graph_task(protocol):
@@ -29,8 +38,18 @@ def validate_graph_task(protocol):
         )
 
 
-def prepare_candidate_comparisons(panel, answers, *, rng, turns=None):
-    """Return graph comparisons and routing IDs, matching baseline preparation."""
+def prepare_candidate_comparisons(
+    panel: pd.DataFrame,
+    answers: pd.DataFrame,
+    *,
+    rng: np.random.Generator | None,
+    turns: Literal["all", "last"] | tuple[int, ...] | None = None,
+) -> tuple[pd.DataFrame, pd.Series | None]:
+    """Pair answers indexed by instruction ID with the panel's slot-B opponents.
+
+    Use the saved candidate_slot when present, otherwise draw sides with rng
+    or keep the candidate in slot A. Turn expansion also returns routing IDs.
+    """
     answers = answers.reindex(panel["instruction_index"]).set_axis(panel.index)
     opponents = panel.filter(regex="_b$").rename(columns=lambda c: c[:-2])
     comparisons = assemble_comparisons(
@@ -55,7 +74,11 @@ def prepare_candidate_comparisons(panel, answers, *, rng, turns=None):
         )
         comparisons = swap_comparison_slots(comparisons, ~candidate_is_a)
     comparisons = conversation_comparisons(comparisons, turns)
-    source_ids = comparisons["source_instruction_index"] if turns is not None else None
+    source_ids = (
+        cast(pd.Series, comparisons["source_instruction_index"])
+        if turns is not None
+        else None
+    )
     return comparisons, source_ids
 
 
@@ -72,7 +95,9 @@ def _sample_fingerprint(sampled: pd.DataFrame) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
-def _sampling_metadata(sampled, sampling, seed):
+def _sampling_metadata(
+    sampled: pd.DataFrame, sampling: SamplingArgs, seed: int
+) -> dict[str, object]:
     if sampling.method == "first":
         return {"sampling_mode": "head"}
     return {
@@ -94,13 +119,17 @@ def _sampling_metadata(sampled, sampling, seed):
     }
 
 
-def select_recorded_opponents(cfg, battles, *, rng):
-    """Sample battles and select one of their original answers as the opponent."""
+def select_recorded_opponents(
+    cfg: RunConfig, battles: pd.DataFrame, *, rng: np.random.Generator
+) -> pd.DataFrame:
+    """Sample recorded battles and add the opponent_slot and opponent_model drawn by rng."""
+    protocol = cfg.resolved_protocol
+    assert protocol.runner == "pairwise"
     battles = select_rows(
         battles,
         cfg.run.sampling,
         seed=cfg.run.seed,
-        limit_by=cfg.resolved_task.spec.protocol.limit_by,
+        limit_by=protocol.limit_by,
     )
     opponent_is_a = rng.choice([True, False], size=len(battles))
     return battles.assign(
@@ -109,7 +138,7 @@ def select_recorded_opponents(cfg, battles, *, rng):
     )
 
 
-def opponent_panel(rows):
+def opponent_panel(rows: pd.DataFrame) -> pd.DataFrame:
     """Put the selected saved answer and its side-specific metadata in slot B."""
     panel = swap_comparison_slots(rows, rows.opponent_slot.eq("a"))
     return panel.drop(
@@ -117,7 +146,7 @@ def opponent_panel(rows):
     )
 
 
-def recorded_battles(cfg, data):
+def recorded_battles(cfg: RunConfig, data: CompletionData) -> pd.DataFrame:
     """Keep usable recorded battles and attach split groups when a metric requests them."""
     from judgearena.datasets.data import PreferenceData
 
@@ -130,19 +159,22 @@ def recorded_battles(cfg, data):
     battles = battles.loc[valid]
     if "split_group" not in battles and any(
         request.parameters.get("bootstrap_group") == "split_group"
-        for request in cfg.resolved_task.spec.protocol.scoring.metrics
+        for request in cfg.resolved_protocol.scoring.metrics
     ):
         return battles.assign(split_group=comparison_groups(battles))
     return battles
 
 
-def prepare_recorded_opponents(cfg, battles, *, rng):
+def prepare_recorded_opponents(
+    cfg: RunConfig, battles: pd.DataFrame, *, rng: np.random.Generator
+) -> tuple[pd.DataFrame, dict[str, object]]:
+    """Return a slot-B opponent panel and sampling metadata for the run report."""
     battles = select_recorded_opponents(cfg, battles, rng=rng)
     metadata = _sampling_metadata(battles, cfg.run.sampling, cfg.run.seed)
     return opponent_panel(battles.reset_index(drop=True)), metadata
 
 
-def recorded_references(battles):
+def recorded_references(battles: pd.DataFrame) -> pd.DataFrame:
     """Keep labels on the original pairs, independently of the candidate panel."""
     references = battles.drop(columns=["pref", "pref_hard"], errors="ignore").copy()
     if "reference_pref" not in references:
@@ -152,11 +184,12 @@ def recorded_references(battles):
     return references
 
 
-def comparison_groups(frame):
-    """Keep sessions and identical prompt texts together, including transitive links."""
+def comparison_groups(frame: pd.DataFrame) -> pd.Series:
+    """Return a group ID per input row, linking shared sessions or prompt text transitively."""
     parents = list(range(len(frame)))
 
-    def root(i):
+    def root(i: int) -> int:
+        """Find the shared group for a row and shorten its lookup path."""
         while parents[i] != i:
             parents[i] = parents[parents[i]]
             i = parents[i]
@@ -179,9 +212,20 @@ def comparison_groups(frame):
 
 
 def prepare_reference_panel(
-    cfg, data, *, labels, max_reference_comparisons, ratings, rng=None
-):
-    """Freeze a submission panel and the historical comparisons used to rate it."""
+    cfg: RunConfig,
+    data: CompletionData,
+    *,
+    labels: LabelSource,
+    max_reference_comparisons: int | None,
+    ratings: RatingMetrics,
+    rng: np.random.Generator | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return historical rating rows and the submission's sampled opponent panel.
+
+    Human labels require reference preferences. The optional cap and rating
+    metrics' support requirements apply to the historical rows. The panel
+    records each chosen opponent and candidate side using rng or the run seed.
+    """
     from judgearena.benchmarks.elo.rating import eligible_reference_battles
 
     battles = recorded_battles(cfg, data)
@@ -210,7 +254,7 @@ def prepare_reference_panel(
     return references, panel
 
 
-def scoring_reference_rows(battles):
+def scoring_reference_rows(battles: pd.DataFrame) -> pd.DataFrame:
     """Keep reference labels and metadata without retaining transcripts in scoring inputs."""
     return battles.drop(
         columns=[

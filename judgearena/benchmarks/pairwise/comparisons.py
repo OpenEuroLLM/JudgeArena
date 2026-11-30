@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
@@ -205,7 +206,12 @@ def prepare_completion_inputs(
     *,
     baseline_plan: BaselinePlan | None = None,
 ) -> tuple[pd.DataFrame, BaselinePlan | None]:
-    """Select instructions and, for judged pairwise runs, their baseline models."""
+    """Apply the run's sampling settings to the instruction table.
+
+    Return the selected rows and the supplied baseline assignments, resolving
+    assignments from the task when pairwise evaluation needs them.
+    """
+    assert cfg.resolved_task is not None
     runner = cfg.resolved_task.spec.protocol.runner
     if runner not in {"single_answer", "pairwise"}:
         raise ValueError(f"Runner {runner!r} does not evaluate candidate completions")
@@ -267,11 +273,16 @@ def prepare_answers(
     return answers
 
 
-def prepare_baseline_answers(cfg, data, instructions, baseline_plan):
-    """Yield each assigned baseline's answers indexed by source instruction."""
+def prepare_baseline_answers(
+    cfg: RunConfig,
+    data: CompletionData,
+    instructions: pd.DataFrame,
+    baseline_plan: BaselinePlan,
+) -> Iterator[tuple[str, pd.DataFrame]]:
+    """Yield each baseline's name and answers for its assigned instruction IDs."""
     assignments = baseline_plan.aligned_to(instructions.index)
     for model in baseline_plan.unique_models:
-        ids = assignments.index[assignments == model]
+        ids = assignments.index[(assignments == model).to_numpy()]
         yield model, prepare_answers(cfg, data, instructions.loc[ids], model, role="B")
 
 

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from inspect import signature
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -20,7 +21,11 @@ from judgearena.benchmarks.elo.references import (
     read_reference_ratings,
     reference_scopes,
 )
-from judgearena.benchmarks.elo.scoring import BradleyTerryMetric, frozen_metric_inputs
+from judgearena.benchmarks.elo.scoring import (
+    BradleyTerryMetric,
+    RatingMetrics,
+    frozen_metric_inputs,
+)
 from judgearena.benchmarks.meta_eval.annotate import prepare_reference_comparisons
 from judgearena.benchmarks.pairwise.calibration import freeze_preference_temperature
 from judgearena.benchmarks.pairwise.graph import (
@@ -33,7 +38,12 @@ from judgearena.benchmarks.pairwise.graph import (
 from judgearena.benchmarks.pairwise.judging import (
     judge_configured_comparisons as judge_comparisons,
 )
-from judgearena.benchmarks.scoring import build_metrics, score_reference_model
+from judgearena.benchmarks.scoring import (
+    MetricRequest,
+    _Metric,
+    build_metrics,
+    score_reference_model,
+)
 from judgearena.datasets.data import (
     CompletionData,
     PreferenceData,
@@ -45,11 +55,14 @@ if TYPE_CHECKING:
     from judgearena.config import RunConfig
 
 
-def configured_metrics(cfg: RunConfig):
+type ObservedMetrics = list[tuple[MetricRequest, _Metric]]
+type PreparedMetrics = tuple[RatingMetrics, ObservedMetrics]
+type LabelSource = Literal["human", "judge"]
+
+
+def configured_metrics(cfg: RunConfig) -> PreparedMetrics:
     """Separate metrics that need a reference scale from those evaluated on observed rows."""
-    configured = build_metrics(
-        cfg.resolved_task.spec.protocol.scoring.metrics, strict=True
-    )
+    configured = build_metrics(cfg.resolved_protocol.scoring.metrics, strict=True)
     if not configured:
         raise ValueError("A leaderboard requires at least one metric")
     ratings = []
@@ -62,7 +75,14 @@ def configured_metrics(cfg: RunConfig):
     return ratings, observed
 
 
-def save_scoring_references(output, references, metrics, *, pref_col="reference_pref"):
+def save_scoring_references(
+    output: Path,
+    references: pd.DataFrame,
+    metrics: ObservedMetrics,
+    *,
+    pref_col: str = "reference_pref",
+) -> None:
+    """Save historical comparisons with pref_col as the label if a metric needs them."""
     if any(
         {"reference_battles", "references"}.intersection(
             signature(metric.calculate).parameters
@@ -77,7 +97,10 @@ def save_scoring_references(output, references, metrics, *, pref_col="reference_
         )
 
 
-def reference_outcomes(cfg, battles, output, *, labels):
+def reference_outcomes(
+    cfg: RunConfig, battles: pd.DataFrame, output: Path, *, labels: LabelSource
+) -> pd.DataFrame:
+    """Return battle rows with pref from human reference_pref or fresh judge annotations."""
     if labels == "human":
         return battles.assign(pref=preference_values(battles.reference_pref))
     if "battle_id" not in battles:
@@ -89,7 +112,14 @@ def reference_outcomes(cfg, battles, output, *, labels):
     return outcomes
 
 
-def write_completion_inputs(cfg, data, stage, metrics, *, labels=None):
+def write_completion_inputs(
+    cfg: RunConfig,
+    data: CompletionData,
+    stage: Path,
+    metrics: PreparedMetrics,
+    *,
+    labels: LabelSource | None = None,
+) -> tuple[RunConfig, dict[str, object]]:
     """Freeze selected instructions and, for pairwise runs, baseline answers."""
     from judgearena.benchmarks.evaluation import prepare_independent_judge
     from judgearena.benchmarks.pairwise.comparisons import (
@@ -107,7 +137,7 @@ def write_completion_inputs(cfg, data, stage, metrics, *, labels=None):
         for _, metric in observed
     )
     if isinstance(data, PreferenceData) and isinstance(
-        cfg.resolved_task.spec.protocol.baseline, RecordedOpponents
+        cfg.resolved_protocol.baseline, RecordedOpponents
     ):
         battles = recorded_battles(cfg, data)
         if labels == "human" and not needs_history:
@@ -166,15 +196,15 @@ def prepare_answer_inputs(
     output: Path,
     *,
     data: CompletionData | None = None,
-    labels: Literal["human", "judge"] | None = None,
+    labels: LabelSource | None = None,
     max_reference_comparisons: int | None = None,
-) -> tuple[RunConfig, dict]:
+) -> tuple[RunConfig, dict[str, object]]:
     """Save the task's selected prompts and opponents. Return its config and manifest fields."""
     from judgearena.benchmarks.pairwise.graph import prepare_reference_panel
     from judgearena.datasets import load_task_data, resolve_dataset_filters
 
     metrics = configured_metrics(cfg)
-    protocol = cfg.resolved_task.spec.protocol
+    protocol = cfg.resolved_protocol
     recorded = cfg.model.baseline is None and isinstance(
         protocol.baseline, RecordedOpponents
     )
@@ -216,10 +246,10 @@ def import_recorded_panel(
     panel_dir: Path,
     output: Path,
     *,
-    labels: Literal["human", "judge"] | None = None,
-) -> tuple[RunConfig, dict]:
+    labels: LabelSource | None = None,
+) -> tuple[RunConfig, dict[str, object]]:
     """Import an already selected opponent panel and its historical reference battles."""
-    validate_graph_task(cfg.resolved_task.spec.protocol)
+    validate_graph_task(cfg.resolved_protocol)
     if cfg.model.baseline is not None:
         raise ValueError(
             "Choose either model.baseline or a leaderboard opponent panel."
@@ -241,7 +271,10 @@ def import_recorded_panel(
     )
 
 
-def validate_recorded_inputs(battles, panel, labels):
+def validate_recorded_inputs(
+    battles: pd.DataFrame, panel: pd.DataFrame, labels: LabelSource | None
+) -> None:
+    """Check battle IDs, paired answers, selected opponent slots and required human labels."""
     if labels not in {None, "human", "judge"}:
         raise ValueError("labels must be human or judge")
     if panel.empty:
@@ -258,7 +291,7 @@ def validate_recorded_inputs(battles, panel, labels):
     }
     for name, frame in (("references", battles), ("panel", panel)):
         missing = required - set(frame)
-        if missing or frame[list(required)].isna().any().any():
+        if missing or frame.loc[:, list(required)].isna().to_numpy().any():
             raise ValueError(f"Invalid {name} columns: {sorted(missing)}")
         if frame.battle_id.duplicated().any():
             raise ValueError(f"Duplicate battle IDs in {name}")
@@ -266,11 +299,20 @@ def validate_recorded_inputs(battles, panel, labels):
         raise ValueError("Panel candidate_slot must be a or b")
     if not panel.opponent_slot.isin(["a", "b"]).all():
         raise ValueError("Panel opponent_slot must be a or b")
-    for row in panel.itertuples():
-        answer = getattr(row, f"completion_{row.opponent_slot}")
+    columns = [
+        "opponent_slot",
+        "opponent_model",
+        "model_a",
+        "model_b",
+        "completion_a",
+        "completion_b",
+    ]
+    rows = panel.loc[:, columns].itertuples(index=False, name=None)
+    for slot, opponent, model_a, model_b, answer_a, answer_b in rows:
+        model, answer = (model_a, answer_a) if slot == "a" else (model_b, answer_b)
         if not isinstance(answer, str) or not answer.strip():
             raise ValueError("Panel opponent has an empty answer")
-        if row.opponent_model != getattr(row, f"model_{row.opponent_slot}"):
+        if opponent != model:
             raise ValueError("Panel opponent does not match its selected slot")
     if labels == "human" and (
         "reference_pref" not in battles or battles.reference_pref.isna().any()
@@ -279,24 +321,24 @@ def validate_recorded_inputs(battles, panel, labels):
 
 
 def write_recorded_inputs(
-    cfg,
-    battles,
-    panel,
-    output,
+    cfg: RunConfig,
+    battles: pd.DataFrame,
+    panel: pd.DataFrame,
+    output: Path,
     *,
-    labels="human",
-    heldout=None,
-    instructions=None,
-    calibration_rng=None,
-    metrics=None,
-):
+    labels: LabelSource | None = "human",
+    heldout: pd.DataFrame | None = None,
+    instructions: pd.DataFrame | None = None,
+    calibration_rng: np.random.Generator | None = None,
+    metrics: PreparedMetrics | None = None,
+) -> tuple[RunConfig, dict[str, object]]:
     """Freeze a curated graph and panel, using human labels or the configured judge.
 
     Frames use the adapter comparison columns. The panel
     also identifies opponent_model/opponent_slot. Curation decides the sample;
     publication never silently prunes unsupported models or changes the panel.
     """
-    validate_graph_task(cfg.resolved_task.spec.protocol)
+    validate_graph_task(cfg.resolved_protocol)
     validate_recorded_inputs(battles, panel, labels)
     configured, observed_metrics = (
         configured_metrics(cfg) if metrics is None else metrics
@@ -309,8 +351,9 @@ def write_recorded_inputs(
         metric.n_bootstraps and metric.bootstrap_group == "question_id"
         for _, metric in configured
     ):
-        # Recorded battles use instruction_index when the adapter has no question_id.
-        def with_question_id(frame):
+
+        def with_question_id(frame: pd.DataFrame) -> pd.DataFrame:
+            """Fill an absent question_id column from instruction_index or, failing that, battle_id."""
             if "question_id" in frame:
                 return frame
             return frame.assign(
@@ -381,20 +424,29 @@ def write_recorded_inputs(
 
 
 def read_answer_inputs(
-    release, manifest, *, model_outputs=None, cfg=None, ratings=None
-):
-    """Restore frozen data and preparation inputs for the ordinary task runner."""
+    release: str | Path,
+    manifest: Mapping[str, Any],
+    *,
+    model_outputs: pd.DataFrame | None = None,
+    cfg: RunConfig | None = None,
+    ratings: pd.DataFrame | None = None,
+) -> tuple[CompletionData, dict[str, Any]]:
+    """Restore instructions and model outputs, plus runner options for this release.
+
+    With cfg, bind the saved panel or baseline assignments and any scoring inputs
+    needed by that stage. Without cfg, graph releases expose the panel for inspection.
+    """
     from judgearena.benchmarks.pairwise.baselines import BaselinePlan
     from judgearena.datasets.data import CompletionData
 
     release = Path(release)
     if model_outputs is not None:
         model_outputs = restore_nested_columns(model_outputs)
+    options: dict[str, Any] = {}
     if manifest.get("input") in {"independent", "baseline"}:
         instructions = restore_nested_columns(
             pd.read_parquet(release / "instructions.parquet")
         )
-        options = {}
         if manifest["input"] == "baseline":
             baselines = restore_nested_columns(
                 pd.read_parquet(release / "model_outputs.parquet")
@@ -438,7 +490,7 @@ def read_answer_inputs(
         options["inputs_selected"] = True
     if cfg is not None and cfg.stage != "generate":
         methods = manifest["rating_metrics"]
-        requests = cfg.resolved_task.spec.protocol.scoring.metrics
+        requests = cfg.resolved_protocol.scoring.metrics
         runtime = {}
         if methods:
             ratings = read_reference_ratings(release, manifest)
@@ -451,7 +503,7 @@ def read_answer_inputs(
             options["metrics"] = metrics
         if "scoring_references.parquet" in manifest["files"]:
             references = read_metric_data(release / "scoring_references.parquet")
-            shared = {"reference_battles": references}
+            shared: dict[str, object] = {"reference_battles": references}
             if "baseline_plan" not in options:
                 shared["references"] = sorted(
                     set(references.model_a) | set(references.model_b)

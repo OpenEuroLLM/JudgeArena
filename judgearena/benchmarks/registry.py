@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+import pandas as pd
 
 from judgearena.tasks.registry import get_packaged_task
 from judgearena.tasks.schema import ResolvedTaskSpec
@@ -14,29 +17,36 @@ if TYPE_CHECKING:
     from judgearena.datasets.data import CompletionData
 
 
+type BenchmarkResult = Path | pd.Series | pd.DataFrame | dict[str, object]
+
+
 class BenchmarkRunner(Protocol):
-    """Callable implemented by a benchmark-specific evaluation module."""
+    """Runner taking a config and resolved task, followed by adapter-specific options."""
 
     def __call__(
         self,
         cfg: RunConfig,
         task: ResolvedTaskSpec | None,
         /,
-        *,
-        data: CompletionData | None = None,
-        output_dir: str | None = None,
-        **runner_options,
-    ) -> object: ...
+        *args: Any,
+        **runner_options: Any,
+    ) -> BenchmarkResult: ...
 
 
 @dataclass(frozen=True)
 class BenchmarkAdapter:
-    """Pair a runner with the functions that save and restore its prepared inputs."""
+    """Pair a runner with its release preparation and restoration functions.
+
+    prepare_inputs takes a config, output directory and dataset options, then
+    returns the execution config and additional release manifest fields.
+    read_inputs takes a release directory, manifest and submission options,
+    then returns data and keyword arguments for the runner.
+    """
 
     name: str
     runner: BenchmarkRunner
-    prepare_inputs: Callable[..., tuple[RunConfig, dict]]
-    read_inputs: Callable[..., tuple[CompletionData | None, dict]]
+    prepare_inputs: Callable[..., tuple[RunConfig, dict[str, object]]]
+    read_inputs: Callable[..., tuple[CompletionData | None, Mapping[str, object]]]
 
 
 @dataclass(frozen=True)

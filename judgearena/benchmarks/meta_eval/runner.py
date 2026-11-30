@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,7 +34,7 @@ from judgearena.benchmarks.pairwise.comparisons import select_reference_battles
 from judgearena.benchmarks.pairwise.judging import prepare_pairwise_judging
 from judgearena.benchmarks.scoring import build_metrics, calculate_metrics
 from judgearena.datasets import load_task_data, resolve_dataset_filters
-from judgearena.datasets.data import PreferenceData
+from judgearena.datasets.data import CompletionData, PreferenceData
 from judgearena.evaluate import resolve_run_judge_prompt
 from judgearena.log import get_logger
 from judgearena.reports import MetaEvalReport
@@ -45,7 +46,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _prepare_arena_battles(data: PreferenceData, *, task: str) -> pd.DataFrame:
+def _prepare_arena_battles(data: CompletionData, *, task: str) -> pd.DataFrame:
     """Select reference comparisons and retain physical battle identities."""
     if not isinstance(data, PreferenceData):
         raise MetaEvalSamplingError(
@@ -62,12 +63,19 @@ def _prepare_arena_battles(data: PreferenceData, *, task: str) -> pd.DataFrame:
 
 @dataclass
 class PreparedMetaEval:
+    """Reference models and language filters, their scoring pool, and rows to judge.
+
+    Each sample row is identified by battle_id in reference_pool. Sample order
+    fixes the order in which a judge receives the comparisons.
+    """
+
     models: list[str]
     reference_pool: pd.DataFrame
     sample: pd.DataFrame
     languages: list[str]
 
     def save(self, directory: Path) -> None:
+        """Write the reference pool and ordered selection into an existing directory."""
         write_annotations(self.reference_pool, directory / "reference_pool.parquet")
         # Ranking metrics use the whole pool; the judge sees only these ordered IDs.
         selection = dict(
@@ -79,6 +87,7 @@ class PreparedMetaEval:
 
     @classmethod
     def load(cls, directory: Path) -> PreparedMetaEval:
+        """Restore a saved pool and select its sample in the recorded order."""
         pool = read_metric_data(directory / "reference_pool.parquet")
         selection = json.loads((directory / "selection.json").read_text())
         sample = pool.set_index(pool.battle_id.astype(str)).loc[selection["battle_ids"]]
@@ -91,10 +100,14 @@ class PreparedMetaEval:
 
 
 def prepare_meta_eval(
-    cfg: RunConfig, data: PreferenceData | None = None
+    cfg: RunConfig, data: CompletionData | None = None
 ) -> PreparedMetaEval:
-    """Select the reference pool for scoring and the battles each judge annotates."""
+    """Filter supplied or task-loaded battles using the run's meta-evaluation settings.
+
+    Return the top models' reference pool and a seeded sample to send to the judge.
+    """
     task = cfg.resolved_task
+    assert task is not None
     if not isinstance(task.spec.protocol, MetaEvalProtocol) or cfg.meta_eval is None:
         raise ValueError(f"Task {cfg.task!r} requires meta-eval settings.")
     if task.spec.protocol.judge.minimum_score_by:
@@ -119,18 +132,40 @@ def prepare_meta_eval(
     return PreparedMetaEval(models, pool, sample, filters.get("lang", []))
 
 
-def save_meta_inputs(cfg, directory, *, data=None, **options):
+def save_meta_inputs(
+    cfg: RunConfig,
+    directory: Path,
+    *,
+    data: CompletionData | None = None,
+    **options: object,
+) -> tuple[RunConfig, dict[str, object]]:
+    """Save the configured battle selection and return the config and manifest fields.
+
+    Supply labeled data for a custom dataset. Meta-evaluation reads sampling
+    settings from cfg and rejects extra release options.
+    """
     if options:
         raise ValueError(
             "Meta-evaluation uses its own labeled battles and sampling settings"
         )
-    if not build_metrics(cfg.resolved_task.spec.protocol.scoring.metrics, strict=True):
+    if not build_metrics(cfg.resolved_protocol.scoring.metrics, strict=True):
         raise ValueError("A leaderboard requires at least one metric")
     prepare_meta_eval(cfg, data).save(directory)
     return cfg, {"input": "meta_eval", "rating_metrics": [], "model_names": []}
 
 
-def read_meta_inputs(directory, manifest, *, cfg=None, model_outputs=None):
+def read_meta_inputs(
+    directory: str | Path,
+    manifest: Mapping[str, object],
+    *,
+    cfg: RunConfig | None = None,
+    model_outputs: pd.DataFrame | None = None,
+) -> tuple[None, dict[str, PreparedMetaEval]]:
+    """Return (None, runner options) with the release's existing answers and selection.
+
+    The adapter accepts manifest and cfg for dispatch. The saved reference
+    pool supplies all model outputs, so submission-provided outputs are invalid.
+    """
     if model_outputs is not None:
         raise ValueError("Meta-evaluation judges the release's existing answers")
     return None, {"prepared": PreparedMetaEval.load(Path(directory))}
@@ -141,16 +176,23 @@ def run_meta_eval(
     cfg: RunConfig,
     task: ResolvedTaskSpec | None = None,
     *,
-    data=None,
-    output_dir=None,
+    data: CompletionData | None = None,
+    output_dir: str | Path | None = None,
     prepared: PreparedMetaEval | None = None,
 ) -> Path | dict[str, object]:
-    """Judge the selected battles and score agreement with their references."""
+    """Judge a prepared selection or sample battles from supplied or task-loaded data.
+
+    With an explicit output directory, return the evaluation manifest path.
+    Otherwise return the report fields and the saved report path.
+    """
     cfg = cfg.for_task(task)
-    protocol = cfg.resolved_task.spec.protocol
+    assert cfg.resolved_task is not None and cfg.judge.model is not None
+    assert cfg.task is not None
+    protocol = cfg.resolved_protocol
     run_started_at = datetime.now(UTC)
     if prepared is None:
         prepared = prepare_meta_eval(cfg, data)
+    assert isinstance(protocol, MetaEvalProtocol)
     sample = prepared.sample
     metrics = build_metrics(protocol.scoring.metrics)
     resolved_prompt = resolve_run_judge_prompt(cfg.resolved_task, cfg.judge)

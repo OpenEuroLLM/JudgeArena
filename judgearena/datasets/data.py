@@ -428,7 +428,7 @@ def normalize_preferences(
     return battles
 
 
-def restore_nested_columns(frame):
+def restore_nested_columns(frame: pd.DataFrame) -> pd.DataFrame:
     """Restore Python lists/dicts after pandas reads nested Parquet input columns."""
     frame = frame.copy()
     table = pa.Table.from_pandas(frame, preserve_index=False)

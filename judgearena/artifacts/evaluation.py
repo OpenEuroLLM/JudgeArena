@@ -1,21 +1,33 @@
 """Portable results and artifacts shared by evaluation runners."""
 
+from __future__ import annotations
+
 import hashlib
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
 from judgearena.artifacts.metadata import to_jsonable
 
+if TYPE_CHECKING:
+    from judgearena.reports import (
+        AnnotationReport,
+        BattleReport,
+        ComparisonReport,
+        MetaEvalReport,
+    )
 
-def file_checksum(path):
+
+def file_checksum(path: str | Path) -> str:
     """Detect byte-level changes to a saved artifact."""
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_files(root, files):
+def verify_files(root: str | Path, files: Mapping[str, str]) -> None:
     """Verify file contents and require every path to stay inside the artifact folder."""
     root = Path(root).resolve()
     for name, expected in files.items():
@@ -28,7 +40,7 @@ def verify_files(root, files):
             raise ValueError(f"Artifact checksum mismatch: {name}")
 
 
-def metric_data_checksum(path):
+def metric_data_checksum(path: str | Path) -> str:
     """Identify equivalent scoring rows despite Parquet encoding or column order.
 
     Row order remains significant; this identifies replayed data, not shuffled data.
@@ -45,7 +57,13 @@ def metric_data_checksum(path):
     ).hexdigest()
 
 
-def finish_evaluation(output_dir, report, *, model, artifacts):
+def finish_evaluation(
+    output_dir: str | Path,
+    report: AnnotationReport | BattleReport | ComparisonReport | MetaEvalReport,
+    *,
+    model: str,
+    artifacts: Mapping[str, str | Path],
+) -> Path:
     """Write evaluation.json so consumers need not know each runner's filenames.
 
     Call after saving the run's artifacts; checksums capture their final contents.
@@ -78,7 +96,7 @@ def finish_evaluation(output_dir, report, *, model, artifacts):
     return target
 
 
-def load_evaluation(path):
+def load_evaluation(path: str | Path) -> dict[str, Any]:
     """Read a result only after validating its declared artifacts."""
     path = Path(path)
     output = path.parent.resolve()

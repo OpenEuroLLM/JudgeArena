@@ -1,5 +1,11 @@
 """Fit, save and reuse reference scales for prepared battle panels."""
 
+from __future__ import annotations
+
+from collections.abc import Hashable, Iterator, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
 import pandas as pd
 
 from judgearena.battles import hard_preferences, has_support
@@ -8,19 +14,39 @@ from judgearena.benchmarks.elo.rating import (
     reference_intervals,
     reference_pool,
 )
+from judgearena.benchmarks.elo.scoring import RatingMethod, RatingMetrics
+
+if TYPE_CHECKING:
+    from judgearena.config import RunConfig
 
 
-def battle_groups(frame, field):
+type RatingScopes = dict[str | None, RatingMetrics]
+
+
+def battle_groups(
+    frame: pd.DataFrame, field: str | None
+) -> Iterator[tuple[Hashable | None, pd.DataFrame]]:
+    """Yield the whole table for None or one table per observed value of field."""
     if field is None:
         yield None, frame
         return
-    if field not in frame or frame[field].isna().any():
+    if field not in frame or frame[field].isna().to_numpy().any():
         raise ValueError(f"Rating breakdown requires a nonmissing {field!r} column")
     yield from frame.groupby(field, sort=True, observed=True)
 
 
-def reference_rating_table(outcomes, configured, *, seed, group_by=None):
-    """Rate every reference model for each group and method, with grouped intervals."""
+def reference_rating_table(
+    outcomes: pd.DataFrame,
+    configured: RatingMetrics,
+    *,
+    seed: int,
+    group_by: str | None = None,
+) -> pd.DataFrame:
+    """Fit model_a/model_b outcomes using pref, optionally within each group_by value.
+
+    Return one row per method and model in each group. The rating is accompanied
+    by ci_low, ci_high and valid_bootstraps when resampling is enabled.
+    """
     records = []
     for group, frame in battle_groups(outcomes, group_by):
         expected_models = set(frame.model_a) | set(frame.model_b)
@@ -97,13 +123,27 @@ def reference_rating_table(outcomes, configured, *, seed, group_by=None):
     )
 
 
-def reference_scopes(cfg, battles, panel, configured):
-    """Validate requested rating breakdowns before judging any reference battles."""
+def reference_scopes(
+    cfg: RunConfig,
+    battles: pd.DataFrame,
+    panel: pd.DataFrame,
+    configured: RatingMetrics,
+) -> tuple[RatingScopes, list[RatingMethod]]:
+    """Check that the historical battles can rate the opponents selected for the panel.
+
+    The battles table identifies past opponents in model_a and model_b. The
+    panel identifies each submission's opponent in opponent_model. Both tables
+    must supply the requested breakdown and bootstrap columns.
+
+    The first result maps each scope to the metrics to fit. None means overall.
+    A column name requests a fit per value in that column. The second result
+    holds the rating settings saved in the release.
+    """
     requests = {
         request.name or request.metric: request
-        for request in cfg.resolved_task.spec.protocol.scoring.metrics
+        for request in cfg.resolved_protocol.scoring.metrics
     }
-    rating_scopes = {None: configured}
+    rating_scopes: RatingScopes = {None: configured}
     for name, metric in configured:
         if metric.n_bootstraps and any(
             metric.bootstrap_group not in frame
@@ -169,7 +209,7 @@ def reference_scopes(cfg, battles, panel, configured):
                     f"Insufficient reference support ({scope}) for {sorted(missing)}. "
                     "Select a supported population with run.filters on model_a and model_b."
                 )
-    methods = [
+    methods: list[RatingMethod] = [
         {
             "name": name,
             "soft": metric.soft,
@@ -183,7 +223,10 @@ def reference_scopes(cfg, battles, panel, configured):
     return rating_scopes, methods
 
 
-def fit_panel_ratings(outcomes, rating_scopes, *, seed):
+def fit_panel_ratings(
+    outcomes: pd.DataFrame, rating_scopes: RatingScopes, *, seed: int
+) -> pd.DataFrame:
+    """Stack pooled and per-group ratings, leaving unused scope columns missing."""
     rating_tables = []
     for field, methods in rating_scopes.items():
         if methods:
@@ -195,7 +238,7 @@ def fit_panel_ratings(outcomes, rating_scopes, *, seed):
     )
 
 
-def read_reference_ratings(path, manifest):
+def read_reference_ratings(path: Path, manifest: Mapping[str, Any]) -> pd.DataFrame:
     """Load frozen scales, retaining group identities in older CSV releases."""
     if "ratings.parquet" in manifest["files"]:
         return pd.read_parquet(path / "ratings.parquet")

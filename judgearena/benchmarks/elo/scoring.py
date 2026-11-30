@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -14,6 +15,21 @@ from judgearena.benchmarks.elo.rating import (
     fit_frozen_rating,
     fit_reference_ratings,
 )
+
+if TYPE_CHECKING:
+    from judgearena.benchmarks.scoring import ConfiguredMetrics
+    from judgearena.tasks.schema import MetricSpec
+
+
+class RatingMethod(TypedDict):
+    """Manifest settings for a fitted scale. Older releases omit grouping fields."""
+
+    name: str
+    soft: bool
+    baseline_model: str | None
+    n_bootstraps: int
+    bootstrap_group: NotRequired[str]
+    breakdown_by: NotRequired[list[str]]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -111,7 +127,7 @@ class BradleyTerryMetric:
         reference_battles["rating_pref"] = hard_preferences(
             reference_battles["reference_pref"]
         )
-        reference_ratings = fit_bradley_terry(
+        fitted_references = fit_bradley_terry(
             reference_battles,
             pref_col="rating_pref",
             baseline_model=self.baseline_model,
@@ -145,13 +161,13 @@ class BradleyTerryMetric:
         overlap = [
             model
             for model in mean_ratings
-            if model in reference_ratings and model != evaluation_model
+            if model in fitted_references and model != evaluation_model
         ]
         mae_vs_reference = (
             float(
                 np.mean(
                     [
-                        abs(mean_ratings[model] - reference_ratings[model])
+                        abs(mean_ratings[model] - fitted_references[model])
                         for model in overlap
                     ]
                 )
@@ -175,7 +191,7 @@ class BradleyTerryMetric:
             else float("nan"),
             "rating_n_bootstraps": len(model_rating_values),
             "mean_ratings": mean_ratings,
-            "reference_ratings": reference_ratings,
+            "reference_ratings": fitted_references,
             "bootstrap_ratings": bootstrap_ratings,
             "rating_entries": [asdict(entry) for entry in rating_entries],
             "battle_counts": battle_counts,
@@ -195,15 +211,22 @@ class BradleyTerryMetric:
         seed: int,
         reference_ratings: pd.DataFrame | None = None,
         rating_scopes: tuple[str | None, ...] = (None,),
-    ) -> dict:
-        """Fit the candidate against saved ratings, or ones fitted here."""
+    ) -> dict[str, object]:
+        """Fit one candidate against model/rating rows for each requested scope.
+
+        None selects the overall scale. Each named column selects an independent
+        breakdown, fitting the candidate against the matching group's references.
+        """
         candidates = battles["evaluation_model"].dropna().unique()
         if len(candidates) != 1:
             raise ValueError("Frozen Elo requires exactly one model under evaluation.")
         candidate = str(candidates[0])
         judgments = battles.loc[battles.evaluation_model.notna()]
 
-        def fit(frame, references):
+        def fit(
+            frame: pd.DataFrame, references: dict[str, float]
+        ) -> dict[str, float | int]:
+            """Fit the candidate against one scope's fixed opponent ratings."""
             return fit_frozen_rating(
                 frame,
                 candidate,
@@ -216,16 +239,18 @@ class BradleyTerryMetric:
 
         if reference_ratings is not None:
             fields = [field for field in rating_scopes if field is not None]
-            result = {}
+            result: dict[str, object] = {}
             if None in rating_scopes:
                 pooled = reference_ratings.loc[
                     reference_ratings[fields].isna().all(axis=1)
                 ]
-                result = fit(judgments, pooled.set_index("model").rating.to_dict())
+                result.update(
+                    fit(judgments, pooled.set_index("model").rating.to_dict())
+                )
             if fields:
-                result["groups"] = {}
+                groups = {}
                 for field in fields:
-                    result["groups"][field] = [
+                    groups[field] = [
                         {
                             "group": group,
                             "values": fit(
@@ -239,6 +264,7 @@ class BradleyTerryMetric:
                         }
                         for group, frame in judgments.groupby(field, sort=True)
                     ]
+                result["groups"] = groups
             return result
         reference_battles = battles.loc[battles.evaluation_model.isna()]
         references = fit_reference_ratings(
@@ -331,8 +357,21 @@ class BradleyTerryMetric:
         return "\n".join(lines)
 
 
-def frozen_metric_inputs(requests, *, ratings, methods, group_by=None):
-    """Bind saved reference ratings to their metric without changing judging."""
+type RatingMetrics = list[tuple[str, BradleyTerryMetric]]
+
+
+def frozen_metric_inputs(
+    requests: Sequence[MetricSpec],
+    *,
+    ratings: pd.DataFrame,
+    methods: Sequence[RatingMethod],
+    group_by: str | None = None,
+) -> tuple[ConfiguredMetrics, dict[str, dict[str, object]]]:
+    """Return configured metrics and their named runtime inputs.
+
+    Each frozen metric receives its own method/model/rating rows and scope columns.
+    Older manifests use the single release-wide group_by column.
+    """
     from judgearena.benchmarks.scoring import build_metrics
 
     overrides = {

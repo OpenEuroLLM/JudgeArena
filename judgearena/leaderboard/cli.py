@@ -18,7 +18,8 @@ class LeaderboardCreateConfig(PreparationConfig):
     leaderboard: LeaderboardSettings
 
 
-def run_leaderboard_command(argv):
+def run_leaderboard_command(argv: list[str]) -> None:
+    """Dispatch a leaderboard subcommand and pass candidate overrides to the run config."""
     parser = argparse.ArgumentParser(prog="judgearena leaderboard", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", allow_abbrev=False)

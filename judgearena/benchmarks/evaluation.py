@@ -51,7 +51,7 @@ from judgearena.tasks.schema import RecordedOpponents, ResolvedTaskSpec
 
 if TYPE_CHECKING:
     from judgearena.benchmarks.pairwise.baselines import BaselinePlan
-    from judgearena.benchmarks.scoring import ConfiguredMetrics
+    from judgearena.benchmarks.scoring import ConfiguredMetrics, MetricRuntime
     from judgearena.config import RunConfig
     from judgearena.datasets.data import CompletionData
 
@@ -100,19 +100,27 @@ def run_evaluation(
     baseline_plan: BaselinePlan | None = None,
     opponent_panel: pd.DataFrame | None = None,
     metrics: ConfiguredMetrics | None = None,
-    metric_runtime: dict | None = None,
+    metric_runtime: MetricRuntime | None = None,
     sampling_metadata: dict[str, object] | None = None,
 ) -> Path | pd.Series | pd.DataFrame:
     """Load or generate answers, judge them, and save annotations and metrics.
 
     Each opponent_panel row identifies a prompt by instruction_index and supplies
-    one saved opponent answer in model_b and completion_b.
+    one saved opponent answer in model_b and completion_b. Set inputs_selected
+    for a release whose filters, instruction selection and baseline plan have
+    already been applied. metric_runtime maps metric request names to keyword
+    overrides for scoring.
+
+    Generation returns the saved answer manifest path. Evaluation returns its
+    manifest path for an explicit output directory, or the annotation table
+    (single-answer) or preference series (pairwise) otherwise.
     """
 
     run_started_at = datetime.now(UTC)
 
     cfg = cfg.for_task(resolved_task)
     resolved_task = cfg.resolved_task
+    assert resolved_task is not None and cfg.model.name is not None
     independent = resolved_task.spec.protocol.runner == "single_answer"
     task_data = data if data is not None else load_task_data(resolved_task)
     comparison_rng = np.random.default_rng(cfg.run.seed)
@@ -141,7 +149,7 @@ def run_evaluation(
         else None
     )
     reference_battles = recorded_references(battles) if battles is not None else None
-    if should_sample_opponents:
+    if should_sample_opponents and battles is not None:
         opponent_panel, sampling_metadata = prepare_recorded_opponents(
             cfg, battles, rng=comparison_rng
         )

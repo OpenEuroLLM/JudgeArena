@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Literal
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
@@ -11,6 +14,9 @@ from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
 
 from judgearena.battles import hard_preferences, has_support, require_connected_pool
+
+if TYPE_CHECKING:
+    from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
 
 
 def resample_clusters(clusters, n, rng):
@@ -169,7 +175,7 @@ def arena_anchor_battles(
     return frame
 
 
-def _largest_component(frame):
+def _largest_component(frame: pd.DataFrame) -> pd.DataFrame:
     """Keep comparisons among the largest strongly connected set of models."""
     names = sorted(set(frame.model_a) | set(frame.model_b))
     lookup = {name: i for i, name in enumerate(names)}
@@ -183,14 +189,18 @@ def _largest_component(frame):
     _, labels = connected_components(graph, directed=True, connection="strong")
     largest = np.bincount(labels).argmax()
     keep = {name for name, label in zip(names, labels, strict=True) if label == largest}
-    return frame[frame.model_a.isin(keep) & frame.model_b.isin(keep)]
+    return frame.loc[frame.model_a.isin(keep) & frame.model_b.isin(keep)]
 
 
-def reference_pool(frame, minimum):
-    """Prune low-support and disconnected models until the graph is stable."""
+def reference_pool(frame: pd.DataFrame, minimum: int) -> pd.DataFrame:
+    """Return rows of the supported, strongly connected model_a/model_b graph.
+
+    reference_pref sets win directions. Repeatedly drop models below minimum
+    comparisons and keep the largest strongly connected component.
+    """
     while not frame.empty:
         before = len(frame)
-        frame = frame[has_support(frame, minimum)]
+        frame = frame.loc[has_support(frame, minimum)]
         if not frame.empty:
             frame = _largest_component(frame)
         if len(frame) == before:
@@ -198,7 +208,13 @@ def reference_pool(frame, minimum):
     raise ValueError("No supported connected reference graph remains")
 
 
-def eligible_reference_battles(references, ratings, *, labels):
+def eligible_reference_battles(
+    references: pd.DataFrame,
+    ratings: Sequence[tuple[str, BradleyTerryMetric]],
+    *,
+    labels: Literal["human", "judge"],
+) -> pd.DataFrame:
+    """Keep original battle rows supported by every requested rating method."""
     # Before judging, only the topology is known. Check support again after labeling.
     graph = references if labels == "human" else references.assign(reference_pref=0.5)
     minimum = max(metric.reference_min_battles for _, metric in ratings)
@@ -214,11 +230,22 @@ def eligible_reference_battles(references, ratings, *, labels):
     return references.loc[supported.index]
 
 
-def reference_intervals(scoring, *, baseline, bootstraps, seed, group_col):
-    """Resample whole prompt groups, rejecting unidentified bootstrap fits."""
+def reference_intervals(
+    scoring: pd.DataFrame,
+    *,
+    baseline: str | None,
+    bootstraps: int,
+    seed: int,
+    group_col: str,
+) -> pd.DataFrame:
+    """Return one row per valid bootstrap fit and one rating column per model.
+
+    Resample whole groups from group_col using model_a, model_b and reference_pref.
+    At least 90% of draws must retain a connected graph spanning every model.
+    """
     models = set(scoring.model_a) | set(scoring.model_b)
     clusters = list(scoring.groupby(group_col, sort=True).indices.values())
-    scoring = scoring[["model_a", "model_b", "reference_pref"]]
+    scoring = scoring.loc[:, ["model_a", "model_b", "reference_pref"]]
     rng = np.random.default_rng(seed)
     samples = []
     for positions in resample_clusters(clusters, bootstraps, rng):
