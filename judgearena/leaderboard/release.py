@@ -7,7 +7,11 @@ from tempfile import TemporaryDirectory
 
 from judgearena.artifacts.evaluation import file_checksum as checksum
 from judgearena.artifacts.evaluation import verify_files
-from judgearena.artifacts.prepared import read_answer_inputs, write_recorded_inputs
+from judgearena.artifacts.prepared import (
+    import_recorded_panel,
+    read_answer_inputs,
+    write_recorded_inputs,
+)
 from judgearena.artifacts.run import prepare_run_directory
 from judgearena.benchmarks.elo.references import read_reference_ratings
 from judgearena.benchmarks.meta_eval.runner import read_meta_inputs
@@ -73,14 +77,21 @@ def write_manifest(cfg, output, **metadata):
     return manifest
 
 
-def prepare_release(cfg, settings, output, *, candidate=None, data=None):
-    """Publish the inputs selected by the task's runner."""
-    adapter = resolve_benchmark(cfg.resolved_task).adapter
+def prepare_release(cfg, settings, output, *, candidate: Path | None = None, data=None):
+    """Publish the task inputs, optionally importing a curated panel from the candidate directory."""
     options = settings.model_dump(exclude={"version"}, exclude_unset=True)
-    if candidate is not None:
-        options["candidate"] = candidate
     with release_directory(output) as stage:
-        cfg, metadata = adapter.prepare_inputs(cfg, stage, data=data, **options)
+        if candidate is None:
+            adapter = resolve_benchmark(cfg.resolved_task).adapter
+            cfg, metadata = adapter.prepare_inputs(cfg, stage, data=data, **options)
+        else:
+            if settings.max_reference_comparisons is not None:
+                raise ValueError(
+                    "max_reference_comparisons requires task-provided recorded battles"
+                )
+            cfg, metadata = import_recorded_panel(
+                cfg, candidate, stage, labels=options.get("labels")
+            )
         return write_manifest(cfg, stage, version=settings.version, **metadata)
 
 

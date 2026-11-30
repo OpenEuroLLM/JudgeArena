@@ -104,6 +104,6 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
                 "_read_release",
                 lambda *a: pytest.fail("candidate must bypass adapter"),
             )
-            cli([*command, "--candidate", str(output), "--output", str(curated)])
+            cli([*command, "--panel-dir", str(output), "--output", str(curated)])
         _, curated_ratings = load_release(curated)
         pd.testing.assert_frame_equal(ratings, curated_ratings)

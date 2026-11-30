@@ -23,7 +23,12 @@ def run_leaderboard_command(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", allow_abbrev=False)
     create.add_argument("--config", "--config_path", type=Path)
-    create.add_argument("--candidate", type=Path)
+    create.add_argument(
+        "--panel-dir",
+        "--candidate",
+        type=Path,
+        help="Directory containing panel.parquet and reference_battles.parquet for a curated panel.",
+    )
     create.add_argument("--output", type=Path, required=True)
     evaluate = commands.add_parser(
         "evaluate",
@@ -86,7 +91,7 @@ def run_leaderboard_command(argv):
             PreparationConfig(**declaration),
             settings,
             args.output,
-            candidate=args.candidate,
+            candidate=args.panel_dir,
         )
         print(f"Release written to {args.output.resolve()}")
     else:

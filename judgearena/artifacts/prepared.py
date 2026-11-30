@@ -1,8 +1,11 @@
 """Write and restore the instructions and opponent answers for a prepared evaluation."""
 
+from __future__ import annotations
+
 import json
 from inspect import signature
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
@@ -32,8 +35,15 @@ from judgearena.benchmarks.pairwise.judging import (
     judge_configured_comparisons as judge_comparisons,
 )
 from judgearena.benchmarks.scoring import score_reference_model
-from judgearena.datasets.data import PreferenceData, restore_nested_columns
+from judgearena.datasets.data import (
+    CompletionData,
+    PreferenceData,
+    restore_nested_columns,
+)
 from judgearena.tasks.schema import RecordedOpponents
+
+if TYPE_CHECKING:
+    from judgearena.config import RunConfig
 
 
 def save_scoring_references(output, references, metrics, *, pref_col="reference_pref"):
@@ -136,62 +146,41 @@ def write_completion_inputs(cfg, data, stage, metrics, *, labels=None):
 
 
 def prepare_answer_inputs(
-    cfg,
-    output,
+    cfg: RunConfig,
+    output: Path,
     *,
-    data=None,
-    candidate=None,
-    labels=None,
-    max_reference_comparisons=None,
-):
-    """Save the instructions and opposing answers selected by this task."""
+    data: CompletionData | None = None,
+    labels: Literal["human", "judge"] | None = None,
+    max_reference_comparisons: int | None = None,
+) -> tuple[RunConfig, dict]:
+    """Save the task's selected prompts and opponents. Return its config and manifest fields."""
     from judgearena.benchmarks.pairwise.graph import prepare_reference_panel
     from judgearena.datasets import load_task_data, resolve_dataset_filters
 
     metrics = configured_metrics(cfg)
     protocol = cfg.resolved_task.spec.protocol
-    if candidate is not None and cfg.model.baseline is not None:
-        raise ValueError(
-            "Choose either model.baseline or a leaderboard opponent panel."
-        )
     recorded = cfg.model.baseline is None and isinstance(
         protocol.baseline, RecordedOpponents
     )
-    if max_reference_comparisons is not None and (
-        not recorded or candidate is not None
-    ):
+    if max_reference_comparisons is not None and not recorded:
         raise ValueError(
             "max_reference_comparisons requires task-provided recorded battles"
         )
-
-    heldout = None
-    instructions = None
+    if data is None:
+        data = load_task_data(cfg.resolved_task)
+    data = data.select(resolve_dataset_filters(cfg.resolved_task, cfg.run.filters))
+    if not recorded:
+        return write_completion_inputs(cfg, data, output, metrics, labels=labels)
     rng = np.random.default_rng(cfg.run.seed)
-    if candidate is not None:
-        validate_graph_task(protocol)
-        battles = pd.read_parquet(candidate / "reference_battles.parquet")
-        panel = pd.read_parquet(candidate / "panel.parquet")
-        if (candidate / "instructions.parquet").exists():
-            instructions = restore_nested_columns(
-                pd.read_parquet(candidate / "instructions.parquet")
-            )
-        if (candidate / "heldout_battles.parquet").exists():
-            heldout = pd.read_parquet(candidate / "heldout_battles.parquet")
-    else:
-        if data is None:
-            data = load_task_data(cfg.resolved_task)
-        data = data.select(resolve_dataset_filters(cfg.resolved_task, cfg.run.filters))
-        if not recorded:
-            return write_completion_inputs(cfg, data, output, metrics, labels=labels)
-        battles, panel = prepare_reference_panel(
-            cfg,
-            data,
-            labels=labels or "human",
-            max_reference_comparisons=max_reference_comparisons,
-            ratings=metrics[0],
-            rng=rng,
-        )
-        instructions = data.instructions.loc[panel.instruction_index.unique()]
+    battles, panel = prepare_reference_panel(
+        cfg,
+        data,
+        labels=labels or "human",
+        max_reference_comparisons=max_reference_comparisons,
+        ratings=metrics[0],
+        rng=rng,
+    )
+    instructions = data.instructions.loc[panel.instruction_index.unique()]
     if labels is None and (not battles.empty or metrics[0]):
         labels = "human"
     return write_recorded_inputs(
@@ -200,10 +189,39 @@ def prepare_answer_inputs(
         panel,
         output,
         labels=labels,
-        heldout=heldout,
         metrics=metrics,
         instructions=instructions,
         calibration_rng=rng,
+    )
+
+
+def import_recorded_panel(
+    cfg: RunConfig,
+    panel_dir: Path,
+    output: Path,
+    *,
+    labels: Literal["human", "judge"] | None = None,
+) -> tuple[RunConfig, dict]:
+    """Import an already selected opponent panel and its historical reference battles."""
+    validate_graph_task(cfg.resolved_task.spec.protocol)
+    if cfg.model.baseline is not None:
+        raise ValueError(
+            "Choose either model.baseline or a leaderboard opponent panel."
+        )
+    battles = pd.read_parquet(panel_dir / "reference_battles.parquet")
+    panel = pd.read_parquet(panel_dir / "panel.parquet")
+    instructions = panel_dir / "instructions.parquet"
+    heldout = panel_dir / "heldout_battles.parquet"
+    return write_recorded_inputs(
+        cfg,
+        battles,
+        panel,
+        output,
+        labels=labels or ("human" if not battles.empty else None),
+        instructions=restore_nested_columns(pd.read_parquet(instructions))
+        if instructions.is_file()
+        else None,
+        heldout=pd.read_parquet(heldout) if heldout.is_file() else None,
     )
 
 
