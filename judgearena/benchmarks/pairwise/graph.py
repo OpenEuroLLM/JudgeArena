@@ -33,7 +33,9 @@ def prepare_candidate_comparisons(panel, answers, *, rng, turns=None):
     """Return graph comparisons and routing IDs, matching baseline preparation."""
     answers = answers.reindex(panel["instruction_index"]).set_axis(panel.index)
     opponents = panel.filter(regex="_b$").rename(columns=lambda c: c[:-2])
-    comparisons = assemble_comparisons(panel, answers, opponents)
+    comparisons = assemble_comparisons(
+        panel.drop(columns="candidate_slot", errors="ignore"), answers, opponents
+    )
     comparisons = comparisons.assign(
         instruction_id=panel.get(
             "instruction_id", panel["instruction_index"].astype(str)
@@ -42,8 +44,12 @@ def prepare_candidate_comparisons(panel, answers, *, rng, turns=None):
         question_id=panel.get("question_id", panel["instruction_index"]),
         source="llm-judge",
     )
-    if rng is not None:
-        candidate_is_a = rng.choice([True, False], size=len(panel))
+    if rng is not None or "candidate_slot" in panel:
+        candidate_is_a = (
+            panel.candidate_slot.eq("a")
+            if "candidate_slot" in panel
+            else rng.choice([True, False], size=len(panel))
+        )
         comparisons["cache_orientation"] = np.where(
             candidate_is_a, "direct", "reversed"
         )
@@ -96,30 +102,125 @@ def select_recorded_opponents(cfg, battles, *, rng):
         seed=cfg.run.seed,
         limit_by=cfg.resolved_task.spec.protocol.limit_by,
     )
-    return battles, rng.choice([True, False], size=len(battles))
+    opponent_is_a = rng.choice([True, False], size=len(battles))
+    return battles.assign(
+        opponent_slot=np.where(opponent_is_a, "a", "b"),
+        opponent_model=battles.model_a.where(opponent_is_a, battles.model_b),
+    )
 
 
-def prepare_recorded_opponents(cfg, data, *, rng):
-    """Keep the selected opponent in slot B until the candidate answer is available."""
+def opponent_panel(rows):
+    """Put the selected saved answer and its side-specific metadata in slot B."""
+    panel = swap_comparison_slots(rows, rows.opponent_slot.eq("a"))
+    return panel.drop(
+        columns=[*panel.filter(regex="_a$"), "opponent_slot", "opponent_model"]
+    )
+
+
+def recorded_battles(cfg, data):
+    """Expose session/prompt clusters when a configured metric requests them."""
     from judgearena.datasets.data import PreferenceData
 
     if not isinstance(data, PreferenceData):
         raise ValueError("Recorded opponents require PreferenceData")
-    battles, opponent_is_a = select_recorded_opponents(cfg, data.battles, rng=rng)
+    battles = data.battles
+    if "split_group" not in battles and any(
+        request.parameters.get("bootstrap_group") == "split_group"
+        for request in cfg.resolved_task.spec.protocol.scoring.metrics
+    ):
+        return battles.assign(split_group=comparison_groups(battles))
+    return battles
+
+
+def prepare_recorded_opponents(cfg, battles, *, rng):
+    battles = select_recorded_opponents(cfg, battles, rng=rng)
     metadata = _sampling_metadata(battles, cfg.run.sampling, cfg.run.seed)
-    battles = battles.reset_index(drop=True)
-    panel = swap_comparison_slots(battles, opponent_is_a)
-    panel = panel.drop(columns=panel.filter(regex="_a$").columns)
-    return panel, metadata
+    return opponent_panel(battles.reset_index(drop=True)), metadata
 
 
-def recorded_references(data):
+def recorded_references(battles):
     """Keep labels on the original pairs, independently of the candidate panel."""
-    references = data.battles.drop(
-        columns=["pref", "pref_hard"], errors="ignore"
-    ).copy()
+    references = battles.drop(columns=["pref", "pref_hard"], errors="ignore").copy()
     if "reference_pref" not in references:
         references["reference_pref"] = float("nan")
     references = references.loc[references.reference_pref.notna()].copy()
     references["evaluation_model"] = None
     return references
+
+
+def comparison_groups(frame):
+    """Keep sessions and identical prompt texts together, including transitive links."""
+    parents = list(range(len(frame)))
+
+    def root(i):
+        while parents[i] != i:
+            parents[i] = parents[parents[i]]
+            i = parents[i]
+        return i
+
+    for column in ("session", "instruction"):
+        if column not in frame:
+            continue
+        seen = {}
+        for i, value in enumerate(frame[column]):
+            if pd.isna(value):
+                if column == "session":
+                    continue
+                raise ValueError(f"Missing {column} for split grouping")
+            if value in seen:
+                parents[root(i)] = root(seen[value])
+            else:
+                seen[value] = i
+    return pd.Series([root(i) for i in range(len(frame))], index=frame.index)
+
+
+def prepare_reference_panel(
+    cfg, data, *, labels, max_reference_comparisons, ratings, rng=None
+):
+    """Freeze a submission panel and the historical comparisons used to rate it."""
+    from judgearena.benchmarks.elo.rating import eligible_reference_battles
+
+    battles = recorded_battles(cfg, data)
+    valid = battles.model_a.ne(battles.model_b)
+    for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
+        valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))
+    if labels == "human":
+        valid &= (
+            battles.reference_pref.between(0, 1)
+            if "reference_pref" in battles
+            else False
+        )
+    references = battles.loc[valid]
+    if ratings and references.empty:
+        raise ValueError("Frozen ratings require usable reference battles")
+    cap = max_reference_comparisons
+    if cap is not None and len(references) > cap:
+        references = references.sample(n=cap, random_state=cfg.run.seed).sort_index()
+    if ratings:
+        references = eligible_reference_battles(references, ratings, labels=labels)
+    if rng is None:
+        rng = np.random.default_rng(cfg.run.seed)
+    panel = select_recorded_opponents(cfg, battles, rng=rng)
+    # Freeze the same candidate orientations the ordinary runner draws after selection.
+    panel["candidate_slot"] = np.where(
+        rng.choice([True, False], size=len(panel)), "a", "b"
+    )
+    return references, panel
+
+
+def scoring_reference_rows(battles):
+    """Keep reference labels and metadata without retaining transcripts in scoring inputs."""
+    return battles.drop(
+        columns=[
+            "instruction",
+            "user_turns",
+            "messages",
+            "completion_a",
+            "completion_b",
+            "messages_a",
+            "messages_b",
+            "conversation_a",
+            "conversation_b",
+        ],
+        errors="ignore",
+    )

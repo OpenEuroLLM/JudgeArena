@@ -6,13 +6,17 @@ from pathlib import Path
 import pandas as pd
 
 from judgearena.artifacts.evaluation import load_evaluation
+from judgearena.benchmarks.registry import resolve_benchmark
 from judgearena.benchmarks.runner import run_benchmark
-from judgearena.config import RunConfig, load_config
+from judgearena.config import (
+    CandidateModelArgs,
+    PreparationConfig,
+    load_config,
+)
 from judgearena.leaderboard.release import (
     bootstrap_settings,
     checksum,
-    load_release,
-    release_inputs,
+    load_manifest,
 )
 from judgearena.leaderboard.submissions import result_rows
 
@@ -29,25 +33,20 @@ def evaluate_release(
 ):
     """Vary candidate settings; delegate generation, judging and metrics to the runner."""
     release = Path(release)
-    manifest, ratings = load_release(release)
-    if not model.name or model.name in set(manifest.get("model_names", ratings.model)):
+    manifest = load_manifest(release)
+    if isinstance(model, CandidateModelArgs):
+        model = model.model_dump(exclude_unset=True)
+    candidate = CandidateModelArgs.model_validate(model, extra="forbid")
+    if not candidate.name or candidate.name in manifest.get("model_names", []):
         raise ValueError("Submission needs a new model/checkpoint name")
-    cfg = load_config(release / "execution/config.yaml")
-    if any(key.startswith("baseline") for key in model.model_fields_set):
-        raise ValueError("Submission cannot override the frozen baseline")
-    values = cfg.model_dump()
-    values["model"] = {
-        "baseline": cfg.model.baseline,
-        **model.model_dump(exclude_unset=True),
-    }
-    # Release creation already selected and ordered these instructions.
-    values["run"]["sampling"] = {}
-    values.update(stage=stage, answers=answers)
-    cfg = RunConfig(**values)
+    prepared = load_config(
+        release / "execution/config.yaml", settings_cls=PreparationConfig
+    )
+    cfg = prepared.for_submission(candidate, stage=stage, answers=answers)
     if store_root is not None:
         cfg.run.store_root = str(Path(store_root).resolve())
     if model_outputs is not None:
-        model_outputs = model_outputs.loc[model_outputs.model == model.name]
+        model_outputs = model_outputs.loc[model_outputs.model == candidate.name]
     identity = {key: manifest[key] for key in ("version", "files")}
     if answers is not None:
         generated_manifest = Path(answers).parent / "generation.json"
@@ -57,45 +56,24 @@ def evaluate_release(
                 raise ValueError(
                     "Saved answers belong to a different leaderboard release"
                 )
-    data, options = release_inputs(release, manifest, ratings, model_outputs)
+    adapter = resolve_benchmark(cfg.resolved_task).adapter
+    data, options = adapter.read_inputs(
+        release, manifest, model_outputs=model_outputs, cfg=cfg
+    )
+    result_path = run_benchmark(cfg, data=data, output_dir=output, **options)
     if stage == "generate":
-        generated_path = run_benchmark(
-            cfg,
-            data=data,
-            output_dir=output,
-            opponent_panel=options.get("frozen", {}).get("panel"),
-        )
-        generated = json.loads(generated_path.read_text())
+        generated = json.loads(result_path.read_text())
         generated["release"] = identity
-        generated_path.write_text(json.dumps(generated, indent=2) + "\n")
-        return generated_path
+        result_path.write_text(json.dumps(generated, indent=2) + "\n")
+        return result_path
 
-    interval_settings = bootstrap_settings(manifest)
-    required_ratings = []
-    if "frozen" in options:
-        from judgearena.benchmarks.elo.scoring import frozen_metric_inputs
-
-        frozen = options.pop("frozen")
-        required_ratings = [method["name"] for method in frozen["methods"]]
-        metrics, runtime = frozen_metric_inputs(
-            cfg.resolved_task.spec.protocol.scoring.metrics,
-            ratings=frozen["ratings"],
-            methods=frozen["methods"],
-            group_by=manifest.get("group_by", "lang"),
-        )
-        options.update(
-            opponent_panel=frozen["panel"],
-            metrics=metrics,
-            metric_runtime=runtime,
-            sampling_metadata={"sampling_mode": "fixed"},
-        )
-    evaluation_path = run_benchmark(cfg, data=data, output_dir=output, **options)
-    evaluation = load_evaluation(evaluation_path)
-    for name in required_ratings:
+    evaluation = load_evaluation(result_path)
+    for method in manifest["rating_metrics"]:
+        name = method["name"]
         error = evaluation["metrics"][name].get("error")
         if error:
             raise ValueError(f"Cannot submit {name}: {error}")
-    output = evaluation_path.parent
+    output = result_path.parent
     (output / "release.json").write_text(
         json.dumps(
             dict(
@@ -103,9 +81,9 @@ def evaluate_release(
                 files=manifest["files"],
                 submission_files={
                     **evaluation["files"],
-                    evaluation_path.name: checksum(evaluation_path),
+                    result_path.name: checksum(result_path),
                 },
-                **interval_settings,
+                **bootstrap_settings(manifest),
             ),
             indent=2,
         )

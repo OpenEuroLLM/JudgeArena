@@ -7,12 +7,10 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 
-import numpy as np
 import pandas as pd
 
 from judgearena.battles import (
     agreement_outcomes,
-    has_support,
     swap_comparison_slots,
 )
 from judgearena.benchmarks.pairwise.scoring.metrics import score_outcomes
@@ -361,25 +359,17 @@ def prepare_pairwise_judging(
         temperature = preference_temperature
         if calibrate_temperature:
             from judgearena.benchmarks.pairwise.calibration import (
-                calibrate_pairscore_temperature,
+                calibrated_temperature,
             )
 
-            fitted = calibrate_pairscore_temperature(
-                reference_battles.loc[
-                    has_support(reference_battles, spec.calibration_min_battles)
-                ],
-                sample_size=spec.calibration_size,
-                rng=calibration_rng
-                if calibration_rng is not None
-                else np.random.default_rng(cfg.run.seed),
-                judge_chat_model=model,
-                swap_mode=cfg.judge.swap_mode,
-                prompt=resolved_prompt,
-                truncate_input_chars=cfg.generation.truncate_judge_input_chars,
-                default_temperature=temperature,
+            temperature = calibrated_temperature(
+                cfg,
+                reference_battles,
+                resolved_prompt,
+                model,
+                rng=calibration_rng,
+                default=temperature,
             )
-            if fitted is not None:
-                temperature = fitted
         if temperature is not None:
             from judgearena.benchmarks.pairwise.calibration import (
                 apply_prompt_temperatures,

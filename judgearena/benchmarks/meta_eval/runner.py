@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,6 +12,7 @@ import pandas as pd
 
 from judgearena.artifacts import (
     prepare_run_directory,
+    read_metric_data,
     run_logging,
     safe_filename,
     write_annotations,
@@ -57,49 +60,102 @@ def _prepare_arena_battles(data: PreferenceData, *, task: str) -> pd.DataFrame:
     return battles.reset_index(drop=True)
 
 
-@run_logging()
-def run_meta_eval(
-    cfg: RunConfig, task: ResolvedTaskSpec | None = None, *, data=None, output_dir=None
-) -> dict[str, object]:
-    """Sample arena battles, judge them, and run configured meta metrics."""
-    cfg = cfg.for_task(task)
-    task = cfg.resolved_task
-    protocol = task.spec.protocol
-    if not isinstance(protocol, MetaEvalProtocol):
-        raise ValueError(f"Task {cfg.task!r} does not define a meta-eval protocol.")
-    if cfg.meta_eval is None:
-        raise ValueError(f"Task {cfg.task!r} requires meta-eval runtime settings.")
+@dataclass
+class PreparedMetaEval:
+    models: list[str]
+    reference_pool: pd.DataFrame
+    sample: pd.DataFrame
+    languages: list[str]
 
-    if protocol.judge.minimum_score_by:
+    def save(self, directory: Path) -> None:
+        write_annotations(self.reference_pool, directory / "reference_pool.parquet")
+        # Ranking metrics use the whole pool; the judge sees only these ordered IDs.
+        selection = dict(
+            models=self.models,
+            languages=self.languages,
+            battle_ids=self.sample.battle_id.astype(str).tolist(),
+        )
+        (directory / "selection.json").write_text(json.dumps(selection) + "\n")
+
+    @classmethod
+    def load(cls, directory: Path) -> PreparedMetaEval:
+        pool = read_metric_data(directory / "reference_pool.parquet")
+        selection = json.loads((directory / "selection.json").read_text())
+        sample = pool.set_index(pool.battle_id.astype(str)).loc[selection["battle_ids"]]
+        return cls(
+            selection["models"],
+            pool,
+            sample.reset_index(drop=True),
+            selection["languages"],
+        )
+
+
+def prepare_meta_eval(
+    cfg: RunConfig, data: PreferenceData | None = None
+) -> PreparedMetaEval:
+    """Select the reference pool for scoring and the battles each judge annotates."""
+    task = cfg.resolved_task
+    if not isinstance(task.spec.protocol, MetaEvalProtocol) or cfg.meta_eval is None:
+        raise ValueError(f"Task {cfg.task!r} requires meta-eval settings.")
+    if task.spec.protocol.judge.minimum_score_by:
         raise ValueError(
             "Meta-evaluation requires outcomes for the original reference comparisons; "
             "minimum_score_by discards their reference labels."
         )
-
-    run_started_at = datetime.now(UTC)
     filters = resolve_dataset_filters(
         task,
         cfg.run.filters,
         {"lang": cfg.meta_eval.languages} if cfg.meta_eval.languages else {},
     )
-    metrics = build_metrics(protocol.scoring.metrics)
-
-    arena = protocol.arena or task.task
-    logger.info("Loading reference battles from %s", arena)
     data = (data if data is not None else load_task_data(task)).select(filters)
-    arena_battles = _prepare_arena_battles(data, task=cfg.task)
-    top_models, top_pool = select_top_models(
-        arena_battles, top_models=cfg.meta_eval.top_models
-    )
+    battles = _prepare_arena_battles(data, task=cfg.task)
+    models, pool = select_top_models(battles, top_models=cfg.meta_eval.top_models)
     sample = sample_battles_per_model(
-        top_pool,
-        top_models,
+        pool,
+        models,
         battles_per_model=cfg.meta_eval.battles_per_model,
         seed=cfg.run.seed,
     )
+    return PreparedMetaEval(models, pool, sample, filters.get("lang", []))
+
+
+def save_meta_inputs(cfg, directory, *, data=None, **options):
+    if options:
+        raise ValueError(
+            "Meta-evaluation uses its own labeled battles and sampling settings"
+        )
+    if not build_metrics(cfg.resolved_task.spec.protocol.scoring.metrics, strict=True):
+        raise ValueError("A leaderboard requires at least one metric")
+    prepare_meta_eval(cfg, data).save(directory)
+    return cfg, {"input": "meta_eval", "rating_metrics": [], "model_names": []}
+
+
+def read_meta_inputs(directory, manifest, *, cfg=None, model_outputs=None):
+    if model_outputs is not None:
+        raise ValueError("Meta-evaluation judges the release's existing answers")
+    return None, {"prepared": PreparedMetaEval.load(Path(directory))}
+
+
+@run_logging()
+def run_meta_eval(
+    cfg: RunConfig,
+    task: ResolvedTaskSpec | None = None,
+    *,
+    data=None,
+    output_dir=None,
+    prepared: PreparedMetaEval | None = None,
+) -> Path | dict[str, object]:
+    """Judge the selected battles and score agreement with their references."""
+    cfg = cfg.for_task(task)
+    protocol = cfg.resolved_task.spec.protocol
+    run_started_at = datetime.now(UTC)
+    if prepared is None:
+        prepared = prepare_meta_eval(cfg, data)
+    sample = prepared.sample
+    metrics = build_metrics(protocol.scoring.metrics)
     resolved_prompt = resolve_run_judge_prompt(cfg.resolved_task, cfg.judge)
     logger.info(
-        "Sampled %d battles among the top %d models.", len(sample), len(top_models)
+        "Sampled %d battles among the top %d models.", len(sample), len(prepared.models)
     )
     timestamp = run_started_at.strftime("%Y%m%d_%H%M%S")
     result_name = (
@@ -124,20 +180,20 @@ def run_meta_eval(
     judge = build_judge(cfg, default_temperature=default_temperature)
     annotations, outcomes, judgment_metadata = judge_comparisons(judge, comparisons)
     write_annotations(annotations, result_dir / "annotations.parquet")
-    metric_battles = reference_scoring_battles(top_pool, outcomes)
+    metric_battles = reference_scoring_battles(prepared.reference_pool, outcomes)
     write_annotations(metric_battles, result_dir / "battles.parquet")
     metric_results = calculate_metrics(
         metric_battles,
         metrics,
-        runtime={"seed": cfg.run.seed, "references": top_models},
+        runtime={"seed": cfg.run.seed, "references": prepared.models},
     )
     report = MetaEvalReport(
         task=cfg.task,
-        arena=arena,
+        arena=protocol.arena or cfg.task,
         judge_model=cfg.judge.model,
         prompt_preset=resolved_prompt.preset_name,
-        languages=filters.get("lang", []),
-        top_models=top_models,
+        languages=prepared.languages,
+        top_models=prepared.models,
         n_sampled_battles=len(sample),
         swap_mode=cfg.judge.swap_mode,
         metrics=metric_results,

@@ -8,11 +8,15 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import yaml
 from langchain_core.language_models.fake import FakeListLLM
 
 import judgearena.benchmarks.meta_eval.runner as runner_module
+from judgearena.artifacts import read_metric_data
 from judgearena.config import RunConfig
 from judgearena.datasets.data import PreferenceData
+from judgearena.leaderboard.cli import run_leaderboard_command
+from judgearena.models import PreparedModel
 from judgearena.tasks.registry import get_packaged_task
 
 
@@ -104,13 +108,14 @@ def test_meta_eval_scores_renders_and_saves(tmp_path, monkeypatch, capsys):
     data = PreferenceData.from_battles(arena.drop(columns=["winner", "question_id"]))
     monkeypatch.setattr(runner_module, "load_task_data", lambda _task: data)
     monkeypatch.setattr(
-        runner_module,
-        "build_judge",
-        lambda _cfg, **_kwargs: FakeListLLM(
+        PreparedModel,
+        "materialize",
+        lambda self: FakeListLLM(
             responses=["unparseable"] + ["score_A: 9\nscore_B: 1"] * 120
         ),
     )
     cfg = _config(tmp_path)
+    cfg.run.store_root = str(tmp_path / "cache")
     cfg.meta_eval.languages = ["en"]
     result = runner_module.run_meta_eval(cfg, task)
 
@@ -143,6 +148,39 @@ def test_meta_eval_scores_renders_and_saves(tmp_path, monkeypatch, capsys):
     assert f"complete {len(sample) - 1}/{len(sample)}" in capsys.readouterr().out
     metadata = json.loads((result_path.parent / "run-metadata.v1.json").read_text())
     assert metadata["dataset_statistics"]["battle_id_count"] == len(sample)
+
+    release = tmp_path / "release"
+    config = yaml.safe_load((result_path.parent / "config.yaml").read_text())
+    config["judge"].pop("model")
+    config["leaderboard"] = {"version": "v1"}
+    path = result_path.parent / "release.yaml"
+    path.write_text(yaml.safe_dump(config))
+
+    def blocked(*args, **kwargs):
+        pytest.fail("Frozen meta-eval tried to sample or call inference")
+
+    monkeypatch.setattr(PreparedModel, "materialize", blocked)
+    run_leaderboard_command(["create", "--config", str(path), "--output", str(release)])
+    monkeypatch.setattr(runner_module, "prepare_meta_eval", blocked)
+    replay = tmp_path / "replay"
+    args = ["--leaderboard", str(release)]
+    run_leaderboard_command(
+        ["evaluate", *args, "--model.name", "Dummy/judge", "--output", str(replay)]
+    )
+    assert json.loads((replay / "results.json").read_text()) == saved
+    pd.testing.assert_frame_equal(
+        read_metric_data(replay / "battles.parquet"),
+        read_metric_data(result_path.parent / "battles.parquet"),
+    )
+    collection = ["--collection", str(tmp_path / "entries")]
+    run_leaderboard_command(["add", *args, *collection, "--submission", str(replay)])
+    capsys.readouterr()
+    run_leaderboard_command(
+        ["table", *args, *collection, "--overall", "--columns", "model", "method"]
+    )
+    assert "Dummy/judge meta_eval_agreement" in " ".join(
+        capsys.readouterr().out.split()
+    )
 
 
 @pytest.mark.parametrize("missing_column", [False, True])

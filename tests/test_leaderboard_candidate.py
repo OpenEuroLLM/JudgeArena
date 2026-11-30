@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from judgearena.leaderboard.prepare import comparison_groups, reference_pool
+from judgearena.benchmarks.elo.rating import reference_pool
+from judgearena.benchmarks.pairwise.graph import comparison_groups
 
 
 def test_grouped_split_and_connected_pool():

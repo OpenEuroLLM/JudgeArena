@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
@@ -30,10 +31,12 @@ class BenchmarkRunner(Protocol):
 
 @dataclass(frozen=True)
 class BenchmarkAdapter:
-    """Associate a task protocol runner ID with its implementation."""
+    """Pair a runner with the functions that save and restore its prepared inputs."""
 
     name: str
     runner: BenchmarkRunner
+    prepare_inputs: Callable[..., tuple[RunConfig, dict]]
+    read_inputs: Callable[..., tuple[CompletionData | None, dict]]
 
 
 @dataclass(frozen=True)
@@ -46,13 +49,24 @@ class ResolvedBenchmark:
 
 def benchmark_adapters() -> tuple[BenchmarkAdapter, ...]:
     """Return registered benchmark implementations."""
+    from judgearena.artifacts.prepared import prepare_answer_inputs, read_answer_inputs
     from judgearena.benchmarks.evaluation import run_evaluation
-    from judgearena.benchmarks.meta_eval.runner import run_meta_eval
+    from judgearena.benchmarks.meta_eval.runner import (
+        read_meta_inputs,
+        run_meta_eval,
+        save_meta_inputs,
+    )
 
     return (
-        BenchmarkAdapter("meta_eval", run_meta_eval),
-        BenchmarkAdapter("pairwise", run_evaluation),
-        BenchmarkAdapter("single_answer", run_evaluation),
+        BenchmarkAdapter(
+            "meta_eval", run_meta_eval, save_meta_inputs, read_meta_inputs
+        ),
+        BenchmarkAdapter(
+            "pairwise", run_evaluation, prepare_answer_inputs, read_answer_inputs
+        ),
+        BenchmarkAdapter(
+            "single_answer", run_evaluation, prepare_answer_inputs, read_answer_inputs
+        ),
     )
 
 

@@ -11,17 +11,19 @@ import pandas as pd
 import pytest
 import yaml
 
+from judgearena.benchmarks.elo.references import (
+    configured_metrics,
+    reference_rating_table,
+)
+from judgearena.benchmarks.runner import run_benchmark
 from judgearena.cli import cli
 from judgearena.config import ModelArgs, RunConfig
 from judgearena.datasets.data import PreferenceData
-from judgearena.leaderboard import cli as commands
 from judgearena.leaderboard.evaluate import evaluate_release
 from judgearena.leaderboard.release import (
     create_release,
     load_release,
-    reference_rating_table,
 )
-from judgearena.leaderboard.settings import configured_metrics
 from judgearena.leaderboard.submissions import add_submission, submission_table
 from judgearena.models import PreparedModel
 from judgearena.tasks.registry import load_tasks
@@ -88,7 +90,12 @@ def arena(tmp_path):
                     dict(
                         metric="bradley_terry",
                         name=name,
-                        parameters=dict(soft=soft, baseline_model="a", n_bootstraps=0),
+                        parameters=dict(
+                            soft=soft,
+                            fit_mode="frozen",
+                            baseline_model="a",
+                            n_bootstraps=0,
+                        ),
                     )
                     for name, soft in (("elo", False), ("soft_elo", True))
                 ]
@@ -100,19 +107,54 @@ def arena(tmp_path):
     return cfg, battles, panel
 
 
-def test_reference_rating_validation(arena, tmp_path):
+def test_reference_rating_validation(arena, tmp_path, monkeypatch):
     cfg, battles, panel = arena
     values = cfg.model_dump(exclude={"resolved_task"})
-    values["protocol"]["judge"]["calibrate_temperature"] = True
-    with pytest.raises(ValueError, match="fixed protocol.judge.preference_temperature"):
-        create_release(
-            RunConfig(**values),
-            battles,
-            panel,
-            tmp_path / "calibrated",
-            version="v1",
-            labels="judge",
+    values["protocol"]["judge"].update(
+        calibrate_temperature=True, calibration_min_battles=0
+    )
+    with monkeypatch.context() as guard:
+        guard.setattr(PreparedModel, "materialize", no_inference)
+        for request in values["protocol"]["scoring"]["metrics"][:2]:
+            request["breakdown_by"] = ["lang"]
+        rare = battles.copy()
+        rare.loc[rare.lang == "de", "model_a"] = "rare"
+        with pytest.raises(ValueError, match="reference support .*lang=de.*'a'"):
+            create_release(
+                RunConfig(**values),
+                rare,
+                panel,
+                tmp_path / "unsupported",
+                version="v1",
+                labels="judge",
+            )
+        for request in values["protocol"]["scoring"]["metrics"][:2]:
+            request["breakdown_by"] = []
+    calibration_cfg = RunConfig(**values)
+    calibration = pd.concat([battles, battles], ignore_index=True).assign(
+        battle_id=[f"c{i}" for i in range(12)], reference_pref=[0] * 3 + [1] * 9
+    )
+    release = tmp_path / "calibrated"
+    create_release(
+        calibration_cfg, calibration, panel, release, version="v1", labels="judge"
+    )
+    saved = yaml.safe_load((release / "execution/config.yaml").read_text())
+    # The dummy judge's B score is two points higher; B won 9 of 12 reference battles.
+    assert saved["protocol"]["judge"]["preference_temperature"] == pytest.approx(
+        0.549306, abs=1e-5
+    )
+    assert saved["protocol"]["judge"]["calibrate_temperature"] is False
+    assert calibration_cfg.preference_settings.calibrate_temperature is True
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            "judgearena.benchmarks.pairwise.calibration.calibrated_temperature",
+            lambda *a, **kw: pytest.fail("Submission recalibrated the frozen judge"),
         )
+        candidate = ModelArgs(name="Dummy/new-model")
+        first = evaluate_release(release, candidate, tmp_path / "first")
+        guard.setattr(PreparedModel, "materialize", no_inference)
+        replay = evaluate_release(release, candidate, tmp_path / "replay")
+        pd.testing.assert_frame_equal(first, replay)
     battles = battles.copy()
     battles.loc[0, "reference_pref"] = None
     with pytest.raises(ValueError, match="reference_pref"):
@@ -327,7 +369,7 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
             }
         )
     )
-    monkeypatch.setattr(commands, "load_task_data", lambda task: data)
+    monkeypatch.setattr("judgearena.datasets.load_task_data", lambda task: data)
     config = dict(
         task="elo-lmarena-140k",
         model={"baseline": ["b", "c"]},
@@ -341,6 +383,7 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
         run=dict(
             store_root=str(tmp_path / "cache"),
             sampling={"method": "random", "limit": 2},
+            filters={"model_a": ["b"]},
         ),
         leaderboard=dict(version="v1"),
     )
@@ -384,6 +427,20 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
     assert scores["winrate"] == 1 and scores["num_wins"] == 4
     assert len(scores["groups"]["lang"]) == 2
     monkeypatch.setattr(PreparedModel, "materialize", no_inference)
+    direct = tmp_path / "direct"
+    run_config = {key: value for key, value in config.items() if key != "leaderboard"}
+    cfg = RunConfig(**{**run_config, "model": {**config["model"], "name": "candidate"}})
+    candidate = outputs.loc[outputs.model == "candidate"]
+    run_benchmark(
+        cfg,
+        data=replace(data, model_outputs=pd.concat([data.model_outputs, candidate])),
+        output_dir=direct,
+    )
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(direct / "outcomes.parquet"),
+        pd.read_parquet(output / "outcomes.parquet"),
+    )
+    assert metrics(direct) == metrics(output)
     submission = tmp_path / "model.yaml"
     submission.write_text("model: {name: overridden, temperature: 0}\n")
     replay = tmp_path / "replay"
@@ -404,7 +461,7 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
     cli(command)
     assert metrics(replay) == metrics(output)
     for flag, error in (
-        ("--model.baseline", "frozen baseline"),
+        ("--model.baseline", "Extra inputs are not permitted"),
         ("--judge.model", "model, stage settings only"),
     ):
         with pytest.raises(ValueError, match=error):
@@ -530,3 +587,125 @@ class Metric:
 
     fresh_replay(release, tmp_path / "fresh", tmp_path / "cache")
     assert metrics(tmp_path / "candidate") == metrics(tmp_path / "fresh")
+
+
+def test_sampled_opponent_panel_replays_ordinary_run(arena, tmp_path, monkeypatch):
+    from judgearena import datasets
+    from judgearena.leaderboard.release import prepare_release
+    from judgearena.leaderboard.settings import LeaderboardSettings
+
+    cfg, battles, _ = arena
+    battles["instruction_index"] = [10, 10, 20, 30, 40, 50]
+    battles.loc[1, "instruction"] = battles.loc[0, "instruction"]
+    battles.loc[0, "reference_pref"] = float("nan")
+    battles.loc[2, "model_a"] = "rare"
+    battles["session"] = "same-session"
+    data = PreferenceData.from_battles(battles.drop(columns="split_group"))
+    values = cfg.model_dump(exclude={"resolved_task"})
+    values["protocol"]["baseline"] = {"strategy": "recorded_opponents"}
+    values["protocol"]["scoring"]["metrics"] = [
+        {"metric": "pairwise_win_rate"},
+        {
+            "metric": "bradley_terry",
+            "parameters": {
+                "baseline_model": "a",
+                "fit_mode": "frozen",
+                "bootstrap_group": "split_group",
+                "n_bootstraps": 3,
+            },
+        },
+    ]
+    values["model"] = {"name": "Dummy/candidate"}
+    cfg = RunConfig(**values)
+    direct, release, replay = [
+        tmp_path / name for name in ("direct", "board", "replay")
+    ]
+    run_benchmark(cfg, data=data, output_dir=direct)
+    monkeypatch.setattr(datasets, "load_task_data", lambda *_: data)
+    monkeypatch.setattr(PreparedModel, "materialize", no_inference)
+    prepare_release(cfg, LeaderboardSettings(version="v1"), release)
+    evaluate_release(release, cfg.model, replay)
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(direct / "outcomes.parquet"),
+        pd.read_parquet(replay / "outcomes.parquet"),
+    )
+    ordinary, submitted = metrics(direct), metrics(replay)
+    assert submitted["pairwise_win_rate"] == ordinary["pairwise_win_rate"]
+    assert "rating" in submitted["bradley_terry"]
+    for key, value in submitted["bradley_terry"].items():
+        assert ordinary["bradley_terry"][key] == value
+
+    values["protocol"]["scoring"]["metrics"] = [{"metric": "pairwise_win_rate"}]
+    cfg = RunConfig(**values)
+    data = PreferenceData.from_battles(battles.drop(columns="reference_pref"))
+    with pytest.raises(ValueError, match="No usable human reference"):
+        prepare_release(
+            cfg,
+            LeaderboardSettings(version="v2", labels="human"),
+            tmp_path / "invalid",
+            data=data,
+        )
+    unlabeled = tmp_path / "panel-only"
+    prepare_release(cfg, LeaderboardSettings(version="v2"), unlabeled, data=data)
+    assert "outcomes.parquet" not in load_release(unlabeled)[0]["files"]
+    evaluate_release(unlabeled, cfg.model, tmp_path / "winrate")
+    assert (
+        metrics(tmp_path / "winrate")["pairwise_win_rate"]
+        == ordinary["pairwise_win_rate"]
+    )
+
+
+@pytest.mark.parametrize(
+    "baseline,has_references", [(None, True), ("b", True), ("b", False)]
+)
+def test_joint_and_frozen_metrics_use_task_references(
+    arena, tmp_path, monkeypatch, baseline, has_references
+):
+    from judgearena.datasets.data import CompletionData
+    from judgearena.leaderboard.release import prepare_release
+    from judgearena.leaderboard.settings import LeaderboardSettings
+
+    cfg, battles, _ = arena
+    data = PreferenceData.from_battles(battles)
+    if not has_references:
+        data = CompletionData(data.instructions, data.model_outputs)
+    values = cfg.model_dump(exclude={"resolved_task"})
+    values["model"] = dict(name="Dummy/candidate", baseline=baseline)
+    values["protocol"]["baseline"] = {"strategy": "recorded_opponents"}
+    values["protocol"]["scoring"]["metrics"] = [
+        dict(metric="bradley_terry", name=mode, parameters={"fit_mode": mode})
+        for mode in (("joint", "frozen") if has_references else ("joint",))
+    ]
+    cfg = RunConfig(**values)
+    release, direct, replay = [
+        tmp_path / name for name in ("release", "direct", "replay")
+    ]
+    run_benchmark(cfg, data=data, output_dir=direct)
+    if baseline and has_references:
+        judged = tmp_path / "judged"
+        manifest = prepare_release(
+            cfg,
+            LeaderboardSettings(version="judged", labels="judge"),
+            judged,
+            data=data,
+        )
+        assert (
+            manifest["labels"] == "judge" and "annotations.parquet" in manifest["files"]
+        )
+        saved = pd.read_parquet(judged / "scoring_references.parquet")
+        outcomes = pd.read_parquet(judged / "outcomes.parquet")
+        assert saved.reference_pref.tolist() == outcomes.pref.tolist()
+        assert set(saved.reference_pref).isdisjoint(battles.reference_pref)
+    monkeypatch.setattr(PreparedModel, "materialize", no_inference)
+    manifest = prepare_release(
+        cfg, LeaderboardSettings(version="v1"), release, data=data
+    )
+    assert [metric["name"] for metric in manifest["rating_metrics"]] == (
+        ["frozen"] if has_references else []
+    )
+    evaluate_release(release, ModelArgs(name=cfg.model.name), replay)
+    assert metrics(replay)["joint"] == metrics(direct)["joint"]
+    if has_references:
+        assert (
+            metrics(replay)["frozen"]["rating"] == metrics(direct)["frozen"]["rating"]
+        )

@@ -5,19 +5,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from judgearena.benchmarks.pairwise.graph import validate_graph_task
-from judgearena.config import ModelArgs, RunConfig, resolve_cli_config
-from judgearena.datasets import load_task_data, resolve_dataset_filters
-from judgearena.datasets.data import PreferenceData
+from judgearena.config import PreparationConfig, resolve_cli_config
 from judgearena.leaderboard.evaluate import evaluate_release
-from judgearena.leaderboard.prepare import sample_battles
-from judgearena.leaderboard.release import create_completion_release, create_release
-from judgearena.leaderboard.settings import LeaderboardSettings, configured_metrics
+from judgearena.leaderboard.release import prepare_release
+from judgearena.leaderboard.settings import LeaderboardSettings
 from judgearena.leaderboard.submissions import add_submission, submission_table
-from judgearena.tasks.schema import RecordedOpponents
 
 
-class LeaderboardCreateConfig(RunConfig):
+class LeaderboardCreateConfig(PreparationConfig):
     """Expose release settings alongside the ordinary run CLI fields."""
 
     leaderboard: LeaderboardSettings
@@ -87,78 +82,11 @@ def run_leaderboard_command(argv):
         settings = LeaderboardSettings.model_validate(
             declaration.pop("leaderboard", {})
         )
-        # Creation has no candidate; this identity is never sent to a backend.
-        declaration.setdefault("model", {}).setdefault(
-            "name", f"leaderboard:{settings.version}"
-        )
-        cfg = RunConfig(**declaration)
-        runner = cfg.resolved_task.spec.protocol.runner
-        if runner not in {"pairwise", "single_answer"}:
-            raise ValueError(
-                f"Leaderboard submissions do not support runner {runner!r}"
-            )
-        if cfg.model.baseline is not None and args.candidate is not None:
-            raise ValueError(
-                "Choose either model.baseline or a leaderboard opponent panel."
-            )
-        graph = args.candidate is not None or (
-            cfg.model.baseline is None
-            and isinstance(cfg.resolved_task.spec.protocol.baseline, RecordedOpponents)
-        )
-        if settings.max_reference_comparisons is not None and (
-            not graph or args.candidate
-        ):
-            raise ValueError(
-                "max_reference_comparisons requires task-provided recorded battles"
-            )
-        if graph:
-            validate_graph_task(cfg.resolved_task.spec.protocol)
-        if args.output.exists():
-            raise FileExistsError(args.output)
-        filters = resolve_dataset_filters(cfg.resolved_task, cfg.run.filters)
-        metrics = configured_metrics(cfg)
-        ratings, _ = metrics
-        heldout = None
-        if args.candidate:
-            battles = pd.read_parquet(args.candidate / "reference_battles.parquet")
-            panel = pd.read_parquet(args.candidate / "panel.parquet")
-            heldout_path = args.candidate / "heldout_battles.parquet"
-            if heldout_path.exists():
-                heldout = pd.read_parquet(heldout_path)
-        else:
-            data = load_task_data(cfg.resolved_task).select(filters)
-            if not graph:
-                if "labels" in settings.model_fields_set and settings.labels != "judge":
-                    raise ValueError(
-                        "Completion releases use judge labels for submissions"
-                    )
-                create_completion_release(
-                    cfg, data, args.output, version=settings.version, metrics=metrics
-                )
-                print(f"Release written to {args.output.resolve()}")
-                return
-            if not isinstance(data, PreferenceData):
-                raise ValueError(
-                    "Graph sampling requires PreferenceData with comparisons"
-                )
-            battles, panel = sample_battles(cfg, data.battles, settings, ratings)
-        print(
-            f"Preparing {len(battles)} reference comparisons and {len(panel)} panel comparisons; labels={settings.labels}, swap_mode={cfg.judge.swap_mode}",
-            flush=True,
-        )
-        create_release(
-            cfg,
-            battles,
-            panel,
+        prepare_release(
+            PreparationConfig(**declaration),
+            settings,
             args.output,
-            version=settings.version,
-            labels=settings.labels,
-            heldout=heldout,
-            metrics=metrics,
-            preparation={
-                **settings.model_dump(),
-                "input": "candidate" if args.candidate else "task",
-            },
+            candidate=args.candidate,
         )
         print(f"Release written to {args.output.resolve()}")
     else:
@@ -167,7 +95,7 @@ def run_leaderboard_command(argv):
         )
         result = evaluate_release(
             args.leaderboard,
-            ModelArgs(**declaration.get("model", {})),
+            declaration.get("model", {}),
             args.output,
             answers=args.answers,
             stage=declaration.get("stage", "evaluate"),

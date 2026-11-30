@@ -31,6 +31,7 @@ def run_benchmark(
         raise TypeError("Supplied data must be CompletionData or PreferenceData.")
     if (
         data is None
+        and runner_options.get("prepared") is None
         and cfg.resolved_task is not None
         and cfg.resolved_task.spec.dataset.adapter == "supplied"
     ):

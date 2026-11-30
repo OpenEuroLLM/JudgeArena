@@ -10,6 +10,7 @@ from typing import Protocol
 import numpy as np
 import pandas as pd
 
+from judgearena.battles import hard_preferences, judged_battles, pairwise_aliases
 from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
 from judgearena.benchmarks.meta_eval.scoring import (
     MetaEvalAgreementMetric,
@@ -169,6 +170,7 @@ def build_metrics(
     requests: Sequence[MetricRequest],
     *,
     parameter_overrides_by_metric: Mapping[str, Mapping[str, object]] | None = None,
+    strict: bool = False,
 ) -> ConfiguredMetrics:
     """Build metrics in order, retaining construction failures for the report."""
     overrides = parameter_overrides_by_metric or {}
@@ -182,6 +184,8 @@ def build_metrics(
             metric = build_metric(request.metric, parameters)
             configured.append((request, metric))
         except Exception as exc:
+            if strict:
+                raise
             logger.warning("Skipping metric %r: %s", request.metric, exc)
             configured.append((request, exc))
     return tuple(configured)
@@ -189,9 +193,7 @@ def build_metrics(
 
 def prefetch_metrics(requests: Sequence[MetricRequest]) -> None:
     """Prepare external scoring assets, failing if a metric cannot be prepared."""
-    for _, metric in build_metrics(requests):
-        if isinstance(metric, Exception):
-            raise metric
+    for _, metric in build_metrics(requests, strict=True):
         prefetch = getattr(metric, "prefetch", None)
         if prefetch is not None:
             prefetch()
@@ -339,3 +341,34 @@ def render_metrics(
         except Exception as exc:
             logger.warning("Skipping rendering for metric %r: %s", name, exc)
     return "\n\n".join(sections)
+
+
+def score_reference_model(cfg, metrics, outcomes, model, *, human=False):
+    """Score observed comparisons from one historical model's side."""
+    if not metrics:
+        return {}
+    frame = outcomes.loc[
+        (outcomes.model_a == model) | (outcomes.model_b == model)
+    ].copy()
+    if human:
+        frame = frame.assign(
+            evaluation_model=model,
+            pref_hard=hard_preferences(frame.pref),
+            **pairwise_aliases(frame, model_is_a=frame.model_a == model),
+        )
+    else:
+        frame = judged_battles(
+            frame,
+            evaluation_model=model,
+            judge=cfg.judge.model,
+            judge_temperature=cfg.judge.temperature,
+            judge_max_out_tokens=cfg.judge.max_out_tokens,
+        )
+    return calculate_metrics(
+        frame,
+        metrics,
+        runtime={
+            "seed": cfg.run.seed,
+            "references": sorted(frame.baseline.unique().tolist()),
+        },
+    )

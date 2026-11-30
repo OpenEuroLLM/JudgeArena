@@ -13,7 +13,7 @@ from judgearena.benchmarks.execution import (
     complete_missing,
     load_or_generate_completions,
 )
-from judgearena.benchmarks.pairwise.baselines import BaselinePlan
+from judgearena.benchmarks.pairwise.baselines import BaselinePlan, resolve_baseline_plan
 from judgearena.datasets.data import CompletionData, _require_columns, validate_messages
 from judgearena.generate import (
     generate_base,
@@ -199,6 +199,27 @@ def select_instructions(cfg, instructions):
     return selected
 
 
+def prepare_completion_inputs(
+    cfg: RunConfig,
+    instructions: pd.DataFrame,
+    *,
+    baseline_plan: BaselinePlan | None = None,
+) -> tuple[pd.DataFrame, BaselinePlan | None]:
+    """Select instructions and, for judged pairwise runs, their baseline models."""
+    runner = cfg.resolved_task.spec.protocol.runner
+    if runner not in {"single_answer", "pairwise"}:
+        raise ValueError(f"Runner {runner!r} does not evaluate candidate completions")
+    selected = select_instructions(cfg, instructions)
+    if baseline_plan is None and cfg.stage == "evaluate" and runner == "pairwise":
+        baseline_plan = resolve_baseline_plan(
+            task_id=cfg.task,
+            task=cfg.resolved_task,
+            runtime_baseline=cfg.model.baseline,
+            instructions=selected,
+        )
+    return selected, baseline_plan
+
+
 def prepare_answers(
     cfg,
     data: CompletionData,
@@ -246,6 +267,14 @@ def prepare_answers(
     return answers
 
 
+def prepare_baseline_answers(cfg, data, instructions, baseline_plan):
+    """Yield each assigned baseline's answers indexed by source instruction."""
+    assignments = baseline_plan.aligned_to(instructions.index)
+    for model in baseline_plan.unique_models:
+        ids = assignments.index[assignments == model]
+        yield model, prepare_answers(cfg, data, instructions.loc[ids], model, role="B")
+
+
 def assemble_comparisons(
     instructions: pd.DataFrame, answers_a: pd.DataFrame, answers_b: pd.DataFrame
 ) -> pd.DataFrame:
@@ -276,19 +305,17 @@ def prepare_comparisons(
     generation = cfg.resolved_task.spec.protocol.generation
     provided_messages = generation.mode == "provided_messages"
 
-    baseline = baseline_plan.aligned_to(instructions.index)
     a = (
         answers
         if answers is not None
         else prepare_answers(cfg, data, instructions, cfg.model.name, role="A")
     )
-    frames = []
-    for model in baseline_plan.unique_models:
-        ids = baseline.index[baseline == model]
-        b = prepare_answers(cfg, data, instructions.loc[ids], model, role="B")
-        frames.append(assemble_comparisons(instructions.loc[ids], a.loc[ids], b))
+    frames = [
+        assemble_comparisons(instructions.loc[b.index], a.loc[b.index], b)
+        for _, b in prepare_baseline_answers(cfg, data, instructions, baseline_plan)
+    ]
     frame = pd.concat(frames)
-    if baseline.index.is_unique:
+    if frame.index.is_unique:
         frame = frame.loc[instructions.index]
         source_ids = pd.Series(frame.index, index=frame.index)
     else:

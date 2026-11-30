@@ -20,17 +20,18 @@ from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.artifacts.generation import read_answers, save_generation
 from judgearena.battles import judged_battles
 from judgearena.benchmarks.execution import build_judge
-from judgearena.benchmarks.pairwise.baselines import resolve_baseline_plan
 from judgearena.benchmarks.pairwise.comparisons import (
     preload_model_outputs,
     prepare_answers,
     prepare_comparisons,
-    select_instructions,
+    prepare_completion_inputs,
 )
 from judgearena.benchmarks.pairwise.graph import (
     prepare_candidate_comparisons,
     prepare_recorded_opponents,
+    recorded_battles,
     recorded_references,
+    scoring_reference_rows,
     validate_graph_task,
 )
 from judgearena.benchmarks.pairwise.judging import prepare_pairwise_judging
@@ -93,6 +94,7 @@ def run_evaluation(
     resolved_task: ResolvedTaskSpec | None = None,
     *,
     data: CompletionData | None = None,
+    inputs_selected: bool = False,
     output_dir: str | Path | None = None,
     baseline_plan: BaselinePlan | None = None,
     opponent_panel: pd.DataFrame | None = None,
@@ -122,29 +124,32 @@ def run_evaluation(
         and baseline_plan is None
         and cfg.model.baseline is None
     )
-    if opponent_panel is None or isinstance(task_data, PreferenceData):
+    if not inputs_selected and (
+        opponent_panel is None or isinstance(task_data, PreferenceData)
+    ):
         task_data = task_data.select(
             resolve_dataset_filters(resolved_task, cfg.run.filters)
         )
-    reference_battles = (
-        recorded_references(task_data)
-        if isinstance(task_data, PreferenceData)
-        and (recorded or opponent_panel is not None)
+    battles = (
+        recorded_battles(cfg, task_data)
+        if should_sample_opponents
+        or (
+            isinstance(task_data, PreferenceData)
+            and (recorded or opponent_panel is not None)
+        )
         else None
     )
+    reference_battles = recorded_references(battles) if battles is not None else None
     if should_sample_opponents:
         opponent_panel, sampling_metadata = prepare_recorded_opponents(
-            cfg, task_data, rng=comparison_rng
+            cfg, battles, rng=comparison_rng
         )
-    if opponent_panel is None:
-        instructions_df = select_instructions(cfg, task_data.instructions)
-        if cfg.stage != "generate" and not independent and baseline_plan is None:
-            baseline_plan = resolve_baseline_plan(
-                task_id=cfg.task,
-                task=resolved_task,
-                runtime_baseline=cfg.model.baseline,
-                instructions=instructions_df,
-            )
+    if inputs_selected and opponent_panel is None:
+        instructions_df = task_data.instructions
+    elif opponent_panel is None:
+        instructions_df, baseline_plan = prepare_completion_inputs(
+            cfg, task_data.instructions, baseline_plan=baseline_plan
+        )
     else:
         validate_graph_task(resolved_task.spec.protocol)
         if "model_a" in opponent_panel or not {
@@ -224,7 +229,9 @@ def run_evaluation(
             calibration_rng=comparison_rng if should_sample_opponents else None,
             # Sampled battles already randomize candidate orientation.
             swap_mode="fixed"
-            if should_sample_opponents and cfg.judge.swap_mode != "both"
+            if opponent_panel is not None
+            and (should_sample_opponents or "candidate_slot" in opponent_panel)
+            and cfg.judge.swap_mode != "both"
             else None,
         )
         if baseline_plan is not None:
@@ -278,23 +285,11 @@ def run_evaluation(
             judge_max_out_tokens=cfg.judge.max_out_tokens,
         )
     )
-    reference_scores = None
-    if reference_battles is not None:
-        # Calibration needs transcripts; reference scoring needs labels and metadata.
-        reference_scores = reference_battles.drop(
-            columns=[
-                "instruction",
-                "user_turns",
-                "messages",
-                "completion_a",
-                "completion_b",
-                "messages_a",
-                "messages_b",
-                "conversation_a",
-                "conversation_b",
-            ],
-            errors="ignore",
-        )
+    reference_scores = (
+        scoring_reference_rows(reference_battles)
+        if reference_battles is not None
+        else None
+    )
     metric_results = calculate_metrics(
         metric_data,
         metrics,

@@ -15,7 +15,11 @@ from judgearena.artifacts.evaluation import (
     metric_data_checksum,
     verify_files,
 )
-from judgearena.leaderboard.release import bootstrap_settings, load_release
+from judgearena.leaderboard.release import (
+    bootstrap_settings,
+    load_manifest,
+    load_release,
+)
 
 
 def _check_bootstrap(record, expected):
@@ -52,7 +56,7 @@ def _result_metrics(result):
 
 
 def add_submission(release, submission, collection):
-    manifest, _ = load_release(Path(release))
+    manifest = load_manifest(Path(release))
     submission, collection = Path(submission), Path(collection)
     receipt = json.loads((submission / "release.json").read_text())
     if any(receipt.get(key) != manifest[key] for key in ("version", "files")):
@@ -73,7 +77,12 @@ def add_submission(release, submission, collection):
     )
     model = result["model"]
     config = yaml.safe_load((submission / config_path).read_text())
-    if model != config["model"]["name"] or model in manifest.get("model_names", []):
+    evaluated_model = (
+        config["judge"]["model"]
+        if config.get("meta_eval") is not None
+        else config["model"]["name"]
+    )
+    if model != evaluated_model or model in manifest.get("model_names", []):
         raise ValueError(
             "Submission model does not match its config or is a reference model"
         )

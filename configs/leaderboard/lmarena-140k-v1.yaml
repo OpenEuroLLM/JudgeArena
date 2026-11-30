@@ -34,6 +34,7 @@ protocol:
       name: elo
       parameters:
         soft: false
+        fit_mode: frozen
         baseline_model: gemma-3-27b-it
         reference_min_battles: 50
         n_bootstraps: 200
@@ -41,6 +42,7 @@ protocol:
       name: soft_elo
       parameters:
         soft: true
+        fit_mode: frozen
         baseline_model: gemma-3-27b-it
         reference_min_battles: 50
         n_bootstraps: 200
