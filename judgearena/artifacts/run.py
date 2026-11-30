@@ -32,6 +32,8 @@ from judgearena.utils.extensions import (
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
 
+ANSWERS_FILENAME = "answers.parquet"
+
 logger = get_logger(__name__)
 _run_handlers: ContextVar[list[FileHandler] | None] = ContextVar(
     "run_log_handlers", default=None
@@ -80,7 +82,7 @@ def prepare_run_directory(
 
     saved = cfg.model_dump(mode="json")
     if cfg.answers is not None:
-        saved["answers"] = "answers.parquet"
+        saved["answers"] = ANSWERS_FILENAME
     serialize_run_prompts(cfg, saved)
     from judgearena.benchmarks.scoring import _metric_type
     from judgearena.datasets.registry import dataset_adapter_type

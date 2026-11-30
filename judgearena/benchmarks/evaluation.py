@@ -18,6 +18,7 @@ from judgearena.artifacts import (
 )
 from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.artifacts.generation import read_answers, save_generation
+from judgearena.artifacts.run import ANSWERS_FILENAME
 from judgearena.battles import judged_battles
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.pairwise.comparisons import (
@@ -189,7 +190,7 @@ def run_evaluation(
             cfg, task_data, instructions_df, cfg.model.name, role="A"
         )
         manifest = save_generation(folder, cfg, instructions_df, answers)
-        logger.info("Saved candidate answers to %s.", folder / "answers.parquet")
+        logger.info("Saved candidate answers to %s.", folder / ANSWERS_FILENAME)
         return manifest
 
     resolved_prompt = resolve_run_judge_prompt(
@@ -396,7 +397,7 @@ def run_evaluation(
 
     write_annotations(
         answers.rename_axis("instruction_index").reset_index(),
-        res_folder / "answers.parquet",
+        res_folder / ANSWERS_FILENAME,
     )
     write_annotations(annotations, res_folder / "annotations.parquet")
     metric_path = res_folder / "annotations.parquet"
@@ -406,7 +407,7 @@ def run_evaluation(
     artifacts = {
         "report": report_path,
         "metric_data": metric_path,
-        "answers": res_folder / "answers.parquet",
+        "answers": res_folder / ANSWERS_FILENAME,
         "annotations": res_folder / "annotations.parquet",
     }
     if reference_scores is not None:

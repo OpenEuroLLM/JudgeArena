@@ -7,6 +7,7 @@ import pandas as pd
 import yaml
 
 from judgearena.artifacts.evaluation import load_evaluation, verify_files
+from judgearena.artifacts.run import ANSWERS_FILENAME
 from judgearena.benchmarks.registry import resolve_benchmark
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.config import (
@@ -41,8 +42,8 @@ def _verify_release_answers(answers, model, identity):
     if any(saved.get(key) != value for key, value in identity.items()):
         raise ValueError("Saved answers belong to a different leaderboard release")
     files = saved.get("submission_files", {})
-    required = {"answers.parquet", "config.yaml"}
-    if path.name != "answers.parquet" or not required <= files.keys():
+    required = {ANSWERS_FILENAME, "config.yaml"}
+    if path.name != ANSWERS_FILENAME or not required <= files.keys():
         raise ValueError("Submission receipt does not cover the saved answers")
     verify_files(path.parent, {name: files[name] for name in required})
     original = yaml.safe_load((path.parent / "config.yaml").read_text())

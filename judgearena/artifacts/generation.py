@@ -6,14 +6,14 @@ from pathlib import Path
 import pandas as pd
 
 from judgearena.artifacts.evaluation import file_checksum, verify_files
-from judgearena.artifacts.run import read_metric_data
+from judgearena.artifacts.run import ANSWERS_FILENAME, read_metric_data
 from judgearena.datasets.data import restore_nested_columns
 
 
 def save_generation(folder, cfg, instructions, answers):
     folder = Path(folder)
     answers.rename_axis("instruction_index").reset_index().to_parquet(
-        folder / "answers.parquet", index=False
+        folder / ANSWERS_FILENAME, index=False
     )
     instructions.to_parquet(folder / "instructions.parquet")
     payload = dict(
@@ -38,13 +38,13 @@ def read_answers(path, cfg, instructions):
         saved = json.loads(manifest.read_text())
         if (
             saved.get("schema_version") != 1
-            or not {"answers.parquet", "instructions.parquet", "config.yaml"}
+            or not {ANSWERS_FILENAME, "instructions.parquet", "config.yaml"}
             <= saved.get("files", {}).keys()
         ):
             raise ValueError("Incomplete generation manifest")
         verify_files(path.parent, saved["files"])
-        if path.name != "answers.parquet":
-            raise ValueError("Generation manifest requires answers.parquet")
+        if path.name != ANSWERS_FILENAME:
+            raise ValueError(f"Generation manifest requires {ANSWERS_FILENAME}")
         if saved["model"] != cfg.model.name:
             raise ValueError("Saved answers belong to a different model")
         original = pd.read_parquet(path.parent / "instructions.parquet")
