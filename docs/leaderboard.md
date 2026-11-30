@@ -34,7 +34,7 @@ judgearena leaderboard add --leaderboard "$release" \
   --submission "$result" --collection "$collection"
 ```
 
-To generate on one machine and judge later, run `evaluate` with `--stage generate`. Keep the generation directory together. You can also reuse a completed submission directory from the same release. A standalone answers file has no release identity. On the judging machine, pass `--answers path/to/generation/answers.parquet` to `evaluate` with the same model settings. Both stages use the [standard inference cache](cache.md).
+To generate on one machine and judge later, run `evaluate` with `--stage generate`. Keep the generation directory together. You can also reuse a completed submission directory from the same release. A standalone answers file has no release identity. On the judging machine, pass `--answers path/to/generation/answers.parquet` to `evaluate` with the same model name. Candidate sampling and engine settings are only needed when generating answers. Both stages use the [standard inference cache](cache.md).
 
 For a meta-evaluation task such as `meta-eval-comparia`, use its ordinary `meta_eval.top_models` and `meta_eval.battles_per_model` settings at creation. Submit each judge with the same `--model.name` command above. No candidate answer generation is needed.
 

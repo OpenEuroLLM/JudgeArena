@@ -32,7 +32,7 @@ def _verify_release_answers(answers, model, identity):
             raise ValueError("Saved generation has no leaderboard release identity")
         if source != identity:
             raise ValueError("Saved answers belong to a different leaderboard release")
-        return  # read_answers verifies the generation manifest and model settings.
+        return  # read_answers verifies the generation files and model name.
     if not receipt.is_file():
         raise ValueError(
             "Leaderboard answers require generation.json or a submission release.json"
@@ -45,14 +45,9 @@ def _verify_release_answers(answers, model, identity):
     if path.name != "answers.parquet" or not required <= files.keys():
         raise ValueError("Submission receipt does not cover the saved answers")
     verify_files(path.parent, {name: files[name] for name in required})
-    original = CandidateModelArgs.model_validate(
-        yaml.safe_load((path.parent / "config.yaml").read_text())["model"]
-    )
-    if (
-        original.name != model.name
-        or original.evaluated_generation_kwargs() != model.evaluated_generation_kwargs()
-    ):
-        raise ValueError("Saved answers have different model generation settings")
+    original = yaml.safe_load((path.parent / "config.yaml").read_text())
+    if original["model"]["name"] != model.name:
+        raise ValueError("Saved answers belong to a different model")
 
 
 def evaluate_release(

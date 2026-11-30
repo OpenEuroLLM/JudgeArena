@@ -99,6 +99,11 @@ cli(['--config', sys.argv[1] + '/config.yaml', '--run.result_folder', sys.argv[2
                 ],
             ),
         )
+    values["model"].update(
+        temperature=0.8,
+        sampling_kwargs={"repetition_penalty": 1.1},
+        engine_kwargs={"tensor_parallel_size": 2},
+    )
     judged = RunConfig(**values)
     monkeypatch.setattr(
         "judgearena.benchmarks.execution.build_generation_kwargs",

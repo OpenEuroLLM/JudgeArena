@@ -43,12 +43,10 @@ def read_answers(path, cfg, instructions):
         ):
             raise ValueError("Incomplete generation manifest")
         verify_files(path.parent, saved["files"])
-        if (
-            path.name != "answers.parquet"
-            or saved["model"] != cfg.model.name
-            or saved["generation_kwargs"] != cfg.model.evaluated_generation_kwargs()
-        ):
-            raise ValueError("Saved answers have different model generation settings")
+        if path.name != "answers.parquet":
+            raise ValueError("Generation manifest requires answers.parquet")
+        if saved["model"] != cfg.model.name:
+            raise ValueError("Saved answers belong to a different model")
         original = pd.read_parquet(path.parent / "instructions.parquet")
         if original.to_json(orient="split") != instructions.to_json(orient="split"):
             raise ValueError("Saved answers belong to different instructions")

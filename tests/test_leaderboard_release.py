@@ -489,9 +489,7 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
         "--output",
         str(replay),
     ]
-    with pytest.raises(ValueError, match="different model generation settings"):
-        cli(command + ["--model.temperature", "0.8"])
-    cli(command)
+    cli(command + ["--model.temperature", "0.8"])
     assert metrics(replay) == metrics(output)
     for flag, error in (
         ("--model.baseline", "Extra inputs are not permitted"),
