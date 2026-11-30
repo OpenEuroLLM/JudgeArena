@@ -9,6 +9,7 @@ completions and judge transcripts stay in the cache for now.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -68,6 +69,46 @@ def agreement_outcomes(annotations: pd.DataFrame) -> pd.DataFrame:
 def hard_preferences(values: pd.Series) -> pd.Series:
     prefs = preference_values(values)
     return pd.Series(np.sign(prefs - 0.5) / 2 + 0.5, index=prefs.index)
+
+
+def comparison_components(
+    df: pd.DataFrame, models: Iterable[str] | None = None
+) -> list[frozenset[str]]:
+    """Return connected components of the model comparison graph."""
+    model_set = set(models or ())
+    model_set.update(df["model_a"].dropna().astype(str))
+    model_set.update(df["model_b"].dropna().astype(str))
+    adjacency = {model: set() for model in model_set}
+    for model_a, model_b in df[["model_a", "model_b"]].itertuples(
+        index=False, name=None
+    ):
+        model_a, model_b = str(model_a), str(model_b)
+        adjacency[model_a].add(model_b)
+        adjacency[model_b].add(model_a)
+
+    components: list[frozenset[str]] = []
+    unseen = set(adjacency)
+    while unseen:
+        start = min(unseen)
+        stack = [start]
+        component = set()
+        while stack:
+            model = stack.pop()
+            if model in component:
+                continue
+            component.add(model)
+            stack.extend(adjacency[model] - component)
+        unseen -= component
+        components.append(frozenset(component))
+    return components
+
+
+def require_connected_pool(df: pd.DataFrame, models: Iterable[str] = ()) -> None:
+    """Reject comparison pools whose Bradley-Terry offsets are unidentified."""
+    components = comparison_components(df, models)
+    if len(components) != 1:
+        rendered = [sorted(component) for component in components]
+        raise ValueError(f"Comparison graph is disconnected: {rendered}.")
 
 
 def has_support(battles: pd.DataFrame, minimum: int) -> pd.Series:

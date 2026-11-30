@@ -16,7 +16,6 @@ from judgearena.battles import (
     preference_values,
 )
 from judgearena.benchmarks.elo.references import (
-    configured_metrics,
     fit_panel_ratings,
     read_reference_ratings,
     reference_scopes,
@@ -34,7 +33,7 @@ from judgearena.benchmarks.pairwise.graph import (
 from judgearena.benchmarks.pairwise.judging import (
     judge_configured_comparisons as judge_comparisons,
 )
-from judgearena.benchmarks.scoring import score_reference_model
+from judgearena.benchmarks.scoring import build_metrics, score_reference_model
 from judgearena.datasets.data import (
     CompletionData,
     PreferenceData,
@@ -44,6 +43,23 @@ from judgearena.tasks.schema import RecordedOpponents
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
+
+
+def configured_metrics(cfg: RunConfig):
+    """Separate metrics that need a reference scale from those evaluated on observed rows."""
+    configured = build_metrics(
+        cfg.resolved_task.spec.protocol.scoring.metrics, strict=True
+    )
+    if not configured:
+        raise ValueError("A leaderboard requires at least one metric")
+    ratings = []
+    observed = []
+    for request, metric in configured:
+        if isinstance(metric, BradleyTerryMetric) and metric.fit_mode == "frozen":
+            ratings.append((request.name or request.metric, metric))
+        else:
+            observed.append((request, metric))
+    return ratings, observed
 
 
 def save_scoring_references(output, references, metrics, *, pref_col="reference_pref"):

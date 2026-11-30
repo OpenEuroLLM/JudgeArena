@@ -10,8 +10,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
 
-from judgearena.battles import hard_preferences, has_support
-from judgearena.benchmarks.meta_eval.sampling import require_connected_pool
+from judgearena.battles import hard_preferences, has_support, require_connected_pool
 
 
 def resample_clusters(clusters, n, rng):
@@ -74,7 +73,7 @@ def fit_reference_ratings(
 ) -> dict[str, float]:
     """Fit the reference scale from the selected hard or soft preferences."""
     labeled = battles.dropna(subset=["reference_pref"])
-    require_connected_pool(labeled, (), context="Frozen Elo reference")
+    require_connected_pool(labeled)
     return fit_bradley_terry(
         labeled, pref_col="reference_pref", baseline_model=baseline_model
     )

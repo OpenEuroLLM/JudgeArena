@@ -11,10 +11,8 @@ import pandas as pd
 import pytest
 import yaml
 
-from judgearena.benchmarks.elo.references import (
-    configured_metrics,
-    reference_rating_table,
-)
+from judgearena.artifacts.prepared import configured_metrics
+from judgearena.benchmarks.elo.references import reference_rating_table
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.cli import cli
 from judgearena.config import ModelArgs, RunConfig

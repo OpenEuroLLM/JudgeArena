@@ -10,26 +10,6 @@ from judgearena.benchmarks.elo.rating import (
 )
 
 
-def configured_metrics(cfg):
-    """Separate metrics that need a reference scale from those evaluated on observed rows."""
-    from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
-    from judgearena.benchmarks.scoring import build_metrics
-
-    configured = build_metrics(
-        cfg.resolved_task.spec.protocol.scoring.metrics, strict=True
-    )
-    if not configured:
-        raise ValueError("A leaderboard requires at least one metric")
-    ratings = []
-    observed = []
-    for request, metric in configured:
-        if isinstance(metric, BradleyTerryMetric) and metric.fit_mode == "frozen":
-            ratings.append((request.name or request.metric, metric))
-        else:
-            observed.append((request, metric))
-    return ratings, observed
-
-
 def battle_groups(frame, field):
     if field is None:
         yield None, frame

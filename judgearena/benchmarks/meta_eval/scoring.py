@@ -11,8 +11,8 @@ import pandas as pd
 from scipy.stats import spearmanr
 from sklearn.metrics import cohen_kappa_score
 
+from judgearena.battles import comparison_components
 from judgearena.benchmarks.elo.rating import fit_bradley_terry
-from judgearena.benchmarks.meta_eval.sampling import comparison_components
 from judgearena.log import get_logger
 
 logger = get_logger(__name__)
