@@ -13,6 +13,7 @@ from judgearena.battles import (
     agreement_outcomes,
     swap_comparison_slots,
 )
+from judgearena.benchmarks.pairwise.comparisons import prepare_reference_comparisons
 from judgearena.benchmarks.pairwise.scoring.metrics import score_outcomes
 from judgearena.datasets.data import _require_columns, validate_messages
 from judgearena.evaluate import (
@@ -452,6 +453,7 @@ def judge_configured_comparisons(
     cfg: RunConfig,
     comparisons: pd.DataFrame,
     *,
+    model=None,
     instructions: pd.DataFrame | None = None,
     source_ids: pd.Series | None = None,
     preference_temperature: float | None = None,
@@ -481,7 +483,38 @@ def judge_configured_comparisons(
         preference_temperature=preference_temperature,
     )
     return run(
-        build_judge(cfg, default_temperature=temperature),
+        model
+        if model is not None
+        else build_judge(cfg, default_temperature=temperature),
         comparisons,
         source_ids=source_ids,
     )
+
+
+def prepare_recorded_references(
+    cfg: RunConfig, battles: pd.DataFrame, *, model=None
+) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None]:
+    """Return one row per battle, raw annotations, and scored judge observations.
+
+    The caller fixes any calibrated preference temperature before annotation.
+    Rendered turns and order repetitions use the candidate judging protocol. Their
+    canonical preferences are averaged by physical battle ID, ignoring failed parses.
+    """
+    spec = cfg.preference_settings
+    assert isinstance(spec, PairwiseJudgeSpec)
+    references = battles.assign(evaluation_model=None)
+    if not spec.annotate_references:
+        return references, None, None
+    if "battle_id" not in references:
+        references["battle_id"] = range(len(references))
+    comparisons = prepare_reference_comparisons(
+        references, turns=spec.turns, allow_empty=True
+    )
+    if comparisons.empty:
+        return references.assign(pref=float("nan")), None, None
+    annotations, outcomes, _ = judge_configured_comparisons(
+        cfg, comparisons, model=model
+    )
+    preferences = outcomes.groupby("battle_id")["pref"].mean()
+    references["pref"] = references.battle_id.map(preferences)
+    return references, annotations, outcomes

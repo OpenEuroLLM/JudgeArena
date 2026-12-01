@@ -107,7 +107,7 @@ def evaluate_release(
         return result_path
 
     evaluation = load_evaluation(result_path)
-    for method in manifest["rating_metrics"]:
+    for method in manifest.get("rating_metrics", []):
         name = method["name"]
         error = evaluation["metrics"][name].get("error")
         if error:

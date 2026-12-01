@@ -152,7 +152,7 @@ def save_meta_inputs(
     if not build_metrics(cfg.resolved_protocol.scoring.metrics, strict=True):
         raise ValueError("A leaderboard requires at least one metric")
     prepare_meta_eval(cfg, data).save(directory)
-    return cfg, {"input": "meta_eval", "rating_metrics": [], "model_names": []}
+    return cfg, {"input": "meta_eval", "model_names": []}
 
 
 def read_meta_inputs(

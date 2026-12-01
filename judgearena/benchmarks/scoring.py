@@ -5,12 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from inspect import Parameter, signature
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 import numpy as np
 import pandas as pd
 
-from judgearena.battles import hard_preferences, judged_battles, pairwise_aliases
 from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
 from judgearena.benchmarks.meta_eval.scoring import (
     MetaEvalAgreementMetric,
@@ -29,10 +28,6 @@ from judgearena.utils.extensions import (
     loading_component,
     python_reference,
 )
-
-if TYPE_CHECKING:
-    from judgearena.artifacts.prepared import ObservedMetrics
-    from judgearena.config import RunConfig
 
 logger = get_logger(__name__)
 
@@ -271,19 +266,18 @@ def calculate_metrics(
                 try:
                     entries = []
                     for key, group in battles.groupby(field, sort=False, dropna=False):
-                        group_kwargs = kwargs
-                        references = kwargs.get("reference_battles")
-                        if references is not None and field in references:
+                        group_kwargs = kwargs.copy()
+                        for source in ("reference_battles", "historical_battles"):
+                            references = kwargs.get(source)
+                            if references is None or field not in references:
+                                continue
                             values_by_group = references[field]
                             mask = (
                                 values_by_group.isna()
                                 if pd.isna(key)
                                 else values_by_group.eq(key)
                             )
-                            group_kwargs = {
-                                **kwargs,
-                                "reference_battles": references.loc[mask],
-                            }
+                            group_kwargs[source] = references.loc[mask]
                         try:
                             result = metric.calculate(group, **group_kwargs)
                         except Exception as exc:
@@ -356,46 +350,3 @@ def render_metrics(
         except Exception as exc:
             logger.warning("Skipping rendering for metric %r: %s", name, exc)
     return "\n\n".join(sections)
-
-
-def score_reference_model(
-    cfg: RunConfig,
-    metrics: ObservedMetrics,
-    outcomes: pd.DataFrame,
-    model: str,
-    *,
-    human: bool = False,
-) -> dict[str, dict[str, object]]:
-    """Return metric results keyed by request name for a historical model.
-
-    Supply comparisons containing both model names and their preferences. Set
-    human=True for human-labeled rows. Judge-labeled rows use cfg's judge settings.
-    """
-    if not metrics:
-        return {}
-    frame = outcomes.loc[
-        (outcomes.model_a == model) | (outcomes.model_b == model)
-    ].copy()
-    if human:
-        frame = frame.assign(
-            evaluation_model=model,
-            pref_hard=hard_preferences(frame.pref),
-            **pairwise_aliases(frame, model_is_a=frame.model_a == model),
-        )
-    else:
-        assert cfg.judge.model is not None
-        frame = judged_battles(
-            frame,
-            evaluation_model=model,
-            judge=cfg.judge.model,
-            judge_temperature=cfg.judge.temperature,
-            judge_max_out_tokens=cfg.judge.max_out_tokens,
-        )
-    return calculate_metrics(
-        frame,
-        metrics,
-        runtime={
-            "seed": cfg.run.seed,
-            "references": sorted(frame.baseline.unique().tolist()),
-        },
-    )

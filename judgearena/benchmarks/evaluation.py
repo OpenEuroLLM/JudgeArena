@@ -20,7 +20,9 @@ from judgearena.artifacts import (
 from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.artifacts.generation import read_answers, save_generation
 from judgearena.battles import judged_battles
+from judgearena.benchmarks.elo.scoring import validate_reference_preferences
 from judgearena.benchmarks.execution import build_judge
+from judgearena.benchmarks.pairwise.calibration import freeze_preference_temperature
 from judgearena.benchmarks.pairwise.comparisons import (
     preload_model_outputs,
     prepare_answers,
@@ -31,11 +33,13 @@ from judgearena.benchmarks.pairwise.graph import (
     prepare_candidate_comparisons,
     prepare_recorded_opponents,
     recorded_battles,
-    recorded_references,
     scoring_reference_rows,
     validate_graph_task,
 )
-from judgearena.benchmarks.pairwise.judging import prepare_pairwise_judging
+from judgearena.benchmarks.pairwise.judging import (
+    prepare_pairwise_judging,
+    prepare_recorded_references,
+)
 from judgearena.benchmarks.scoring import build_metrics, calculate_metrics
 from judgearena.datasets import load_task_data, resolve_dataset_filters
 from judgearena.datasets.data import PreferenceData, with_instruction_metadata
@@ -100,6 +104,7 @@ def run_evaluation(
     baseline_plan: BaselinePlan | None = None,
     opponent_panel: pd.DataFrame | None = None,
     metrics: ConfiguredMetrics | None = None,
+    prepared_references: pd.DataFrame | None = None,
     metric_runtime: MetricRuntime | None = None,
     sampling_metadata: dict[str, object] | None = None,
 ) -> Path | pd.Series | pd.DataFrame:
@@ -108,7 +113,8 @@ def run_evaluation(
     Each opponent_panel row identifies a prompt by instruction_index and supplies
     one saved opponent answer in model_b and completion_b. Set inputs_selected
     for a release whose filters, instruction selection and baseline plan have
-    already been applied. metric_runtime maps metric request names to keyword
+    already been applied. prepared_references supplies saved historical pairs directly
+    to scoring, including any judgments recorded at release creation. metric_runtime maps metric request names to keyword
     overrides for scoring.
 
     Generation returns the saved answer manifest path. Evaluation returns its
@@ -142,13 +148,9 @@ def run_evaluation(
     battles = (
         recorded_battles(cfg, task_data)
         if should_sample_opponents
-        or (
-            isinstance(task_data, PreferenceData)
-            and (recorded or opponent_panel is not None)
-        )
+        or (not independent and isinstance(task_data, PreferenceData))
         else None
     )
-    reference_battles = recorded_references(battles) if battles is not None else None
     if should_sample_opponents and battles is not None:
         opponent_panel, sampling_metadata = prepare_recorded_opponents(
             cfg, battles, rng=comparison_rng
@@ -201,13 +203,40 @@ def run_evaluation(
         logger.info("Saved candidate answers to %s.", folder / filenames.ANSWERS)
         return manifest
 
+    if (
+        not independent
+        and not inputs_selected
+        and battles is None
+        and cfg.preference_settings.annotate_references
+    ):
+        raise ValueError("Historical annotation requires recorded reference battles")
+    if metrics is None:
+        metrics = build_metrics(resolved_task.spec.protocol.scoring.metrics)
+    if prepared_references is not None:
+        validate_reference_preferences(
+            prepared_references,
+            [metric for _, metric in metrics],
+            annotate_references=False,
+        )
+    if battles is not None:
+        validate_reference_preferences(
+            battles,
+            (
+                metric
+                for request, metric in metrics
+                if not {"reference_ratings", "reference_battles"}.intersection(
+                    (metric_runtime or {}).get(request.name or request.metric, {})
+                )
+            ),
+            annotate_references=cfg.preference_settings.annotate_references,
+        )
+        if cfg.preference_settings.annotate_references:
+            cfg = freeze_preference_temperature(cfg, battles, rng=comparison_rng)
     resolved_prompt = resolve_run_judge_prompt(
         resolved_task,
         cfg.judge,
         multi_turn=resolved_task.spec.protocol.generation.mode == "multi_turn_chat",
     )
-    if metrics is None:
-        metrics = build_metrics(resolved_task.spec.protocol.scoring.metrics)
     name = f"{cfg.task}-{cfg.model.name}-{cfg.judge.model}"
     if independent:
         judge = prepare_independent_judge(
@@ -234,7 +263,7 @@ def run_evaluation(
             resolved_prompt,
             context,
             available_columns=available_columns,
-            reference_battles=reference_battles,
+            reference_battles=battles,
             calibration_rng=comparison_rng if should_sample_opponents else None,
             # Sampled battles already randomize candidate orientation.
             swap_mode="fixed"
@@ -294,9 +323,16 @@ def run_evaluation(
             judge_max_out_tokens=cfg.judge.max_out_tokens,
         )
     )
+    reference_outcomes = None
+    reference_annotations = None
+    reference_battles = prepared_references
+    if battles is not None:
+        reference_battles, reference_annotations, reference_outcomes = (
+            prepare_recorded_references(cfg, battles, model=judge_chat_model)
+        )
     reference_scores = (
         scoring_reference_rows(reference_battles)
-        if reference_battles is not None
+        if battles is not None and reference_battles is not None
         else None
     )
     metric_results = calculate_metrics(
@@ -304,7 +340,7 @@ def run_evaluation(
         metrics,
         runtime={
             "seed": cfg.run.seed,
-            "reference_battles": reference_scores,
+            "reference_battles": reference_battles,
             "references": (
                 baseline_plan.unique_models
                 if baseline_plan
@@ -421,6 +457,14 @@ def run_evaluation(
     if reference_scores is not None:
         artifacts["reference_battles"] = res_folder / "reference-battles.parquet"
         write_annotations(reference_scores, artifacts["reference_battles"])
+    if reference_annotations is not None:
+        artifacts["reference_annotations"] = (
+            res_folder / "reference-annotations.parquet"
+        )
+        write_annotations(reference_annotations, artifacts["reference_annotations"])
+    if reference_outcomes is not None:
+        artifacts["reference_outcomes"] = res_folder / "reference-outcomes.parquet"
+        write_annotations(reference_outcomes, artifacts["reference_outcomes"])
     manifest = finish_evaluation(
         res_folder,
         report,

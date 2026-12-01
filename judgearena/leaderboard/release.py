@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
 def bootstrap_settings(manifest: dict[str, Any]) -> dict[str, Any]:
     """Return the common seed and per-method replicate counts for frozen ratings."""
-    methods = manifest["rating_metrics"]
+    methods = manifest.get("rating_metrics", [])
     if not methods:
         return {}
     return {
@@ -45,7 +45,7 @@ def load_manifest(path: str | Path) -> dict[str, Any]:
     """Load the release declaration after verifying all files listed in its manifest."""
     path = Path(path)
     manifest = json.loads((path / filenames.RELEASE_MANIFEST).read_text())
-    if manifest["schema_version"] != 2:
+    if manifest["schema_version"] not in (2, 3):
         raise ValueError("Unsupported leaderboard schema version")
     verify_files(path, manifest["files"])
     return manifest
@@ -76,9 +76,10 @@ def release_directory(destination: str | Path) -> Iterator[Path]:
 
 def write_manifest(cfg: RunConfig, output: Path, **metadata: Any) -> dict[str, Any]:
     """Save the execution config and record checksums relative to the release root."""
+    cfg = cfg.model_copy(update={"protocol": cfg.resolved_protocol})
     prepare_run_directory(cfg, output / filenames.EXECUTION_DIR, attach_log=False)
     manifest = dict(
-        schema_version=2,
+        schema_version=3,
         **metadata,
         metrics=[
             m.model_dump(mode="json") for m in cfg.resolved_protocol.scoring.metrics
@@ -124,9 +125,7 @@ def prepare_release(
                 raise ValueError(
                     "max_reference_comparisons requires task-provided recorded battles"
                 )
-            cfg, metadata = import_recorded_panel(
-                cfg, candidate, stage, labels=options.get("labels")
-            )
+            cfg, metadata = import_recorded_panel(cfg, candidate, stage)
         return write_manifest(cfg, stage, version=settings.version, **metadata)
 
 

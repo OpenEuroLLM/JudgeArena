@@ -170,12 +170,12 @@ def pairwise_aliases(
     return aliases
 
 
-def focal_battles(battles: pd.DataFrame) -> pd.DataFrame:
+def focal_battles(battles: pd.DataFrame, *, pref_col: str = "pref") -> pd.DataFrame:
     """Normalize rows carrying an evaluation model to the focal/opponent view."""
     if "evaluation_model" not in battles:
         return battles
     frame = battles.loc[battles["evaluation_model"].notna()].copy()
-    required = {"model_a", "model_b", "pref"}
+    required = {"model_a", "model_b", pref_col}
     missing = sorted(required - set(frame.columns))
     if missing:
         raise ValueError(f"Evaluation battles are missing columns: {missing}.")
@@ -186,7 +186,7 @@ def focal_battles(battles: pd.DataFrame) -> pd.DataFrame:
             "Each evaluation battle must contain its evaluation model exactly once."
         )
     frame = frame.assign(**pairwise_aliases(frame, model_is_a=focal_is_a))
-    frame["pref"] = frame["pref"].where(focal_is_a, 1 - frame["pref"])
+    frame[pref_col] = frame[pref_col].where(focal_is_a, 1 - frame[pref_col])
     return frame
 
 
@@ -273,7 +273,7 @@ class RatingEntry:
     ci_low: float
     ci_high: float
     n_battles: int
-    source: str  # "evaluated" (model under test) | "human"
+    source: str  # "evaluated" (model under test) | "reference"
 
 
 def summarize_bootstrap(
@@ -296,7 +296,7 @@ def summarize_bootstrap(
                 ci_low=float(lo),
                 ci_high=float(hi),
                 n_battles=int(battle_counts.get(m, 0)),
-                source="evaluated" if m == model_under_test else "human",
+                source="evaluated" if m == model_under_test else "reference",
             )
         )
     entries.sort(key=lambda e: -e.rating)

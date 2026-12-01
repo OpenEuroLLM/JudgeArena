@@ -21,8 +21,6 @@ run:
     - es
 leaderboard:
   version: lmarena-human-v1
-  # Human preferences set reference ratings; the judge evaluates submissions.
-  labels: human
 
 protocol:
   # Arena-Hard supplies preferences directly; Soft-Elo needs no calibration.

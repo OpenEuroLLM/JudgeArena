@@ -18,8 +18,6 @@ from judgearena.benchmarks.pairwise.comparisons import (
 from judgearena.tasks.schema import NoBaseline, RecordedOpponents
 
 if TYPE_CHECKING:
-    from judgearena.artifacts.prepared import LabelSource
-    from judgearena.benchmarks.elo.scoring import RatingMetrics
     from judgearena.config import RunConfig, SamplingArgs
     from judgearena.datasets.data import CompletionData
 
@@ -122,7 +120,7 @@ def _sampling_metadata(
 def select_recorded_opponents(
     cfg: RunConfig, battles: pd.DataFrame, *, rng: np.random.Generator
 ) -> pd.DataFrame:
-    """Sample recorded battles and add the opponent_slot and opponent_model drawn by rng."""
+    """Sample battles, choose each saved opponent, and draw the candidate side."""
     protocol = cfg.resolved_protocol
     assert protocol.runner == "pairwise"
     battles = select_rows(
@@ -135,6 +133,7 @@ def select_recorded_opponents(
     return battles.assign(
         opponent_slot=np.where(opponent_is_a, "a", "b"),
         opponent_model=battles.model_a.where(opponent_is_a, battles.model_b),
+        candidate_slot=np.where(rng.choice([True, False], size=len(battles)), "a", "b"),
     )
 
 
@@ -174,16 +173,6 @@ def prepare_recorded_opponents(
     return opponent_panel(battles.reset_index(drop=True)), metadata
 
 
-def recorded_references(battles: pd.DataFrame) -> pd.DataFrame:
-    """Keep labels on the original pairs, independently of the candidate panel."""
-    references = battles.drop(columns=["pref", "pref_hard"], errors="ignore").copy()
-    if "reference_pref" not in references:
-        references["reference_pref"] = float("nan")
-    references = references.loc[references.reference_pref.notna()].copy()
-    references["evaluation_model"] = None
-    return references
-
-
 def comparison_groups(frame: pd.DataFrame) -> pd.Series:
     """Return a group ID per input row, linking shared sessions or prompt text transitively."""
     parents = list(range(len(frame)))
@@ -215,42 +204,23 @@ def prepare_reference_panel(
     cfg: RunConfig,
     data: CompletionData,
     *,
-    labels: LabelSource,
     max_reference_comparisons: int | None,
-    ratings: RatingMetrics,
     rng: np.random.Generator | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return historical rating rows and the submission's sampled opponent panel.
 
-    Human labels require reference preferences. The optional cap and rating
-    metrics' support requirements apply to the historical rows. The panel
+    The optional cap applies to historical rows. The panel
     records each chosen opponent and candidate side using rng or the run seed.
     """
-    from judgearena.benchmarks.elo.rating import eligible_reference_battles
 
     battles = recorded_battles(cfg, data)
     references = battles
-    if labels == "human":
-        labeled = (
-            battles.reference_pref.between(0, 1)
-            if "reference_pref" in battles
-            else pd.Series(False, index=battles.index)
-        )
-        references = battles.loc[labeled]
-    if ratings and references.empty:
-        raise ValueError("Frozen ratings require usable reference battles")
     cap = max_reference_comparisons
     if cap is not None and len(references) > cap:
         references = references.sample(n=cap, random_state=cfg.run.seed).sort_index()
-    if ratings:
-        references = eligible_reference_battles(references, ratings, labels=labels)
     if rng is None:
         rng = np.random.default_rng(cfg.run.seed)
     panel = select_recorded_opponents(cfg, battles, rng=rng)
-    # Freeze the same candidate orientations the ordinary runner draws after selection.
-    panel["candidate_slot"] = np.where(
-        rng.choice([True, False], size=len(panel)), "a", "b"
-    )
     return references, panel
 
 

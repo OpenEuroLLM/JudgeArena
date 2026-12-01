@@ -69,12 +69,14 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
         )
     config["leaderboard"] = {"version": "test"}
     path = tmp_path / "config.yaml"
-    for labels in ("human", "judge"):
-        config["leaderboard"]["labels"] = labels
-        if labels == "judge":
+    for source in ("reference_pref", "pref"):
+        config["protocol"]["judge"]["annotate_references"] = source == "pref"
+        for metric in config["protocol"]["scoring"]["metrics"]:
+            metric["parameters"]["reference_pref_col"] = source
+        if source == "pref":
             rows["winner"] = None  # Judge creation must not require human labels.
         path.write_text(yaml.safe_dump(config))
-        output = tmp_path / labels
+        output = tmp_path / source
         command = ["leaderboard", "create", "--config", str(path)]
         cli(
             [
@@ -85,7 +87,7 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
                 str(output),
             ]
         )
-        _, ratings = load_release(output)
+        manifest, _ = load_release(output)
         reference = pd.read_parquet(output / "reference_battles.parquet")
         panel = pd.read_parquet(output / "panel.parquet")
         assert len(reference) == 20
@@ -93,17 +95,18 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
         assert panel.opponent_model.equals(
             panel.model_a.where(panel.opponent_slot == "a", panel.model_b)
         )
-        assert ratings[["ci_low", "ci_high"]].notna().all().all()
+        assert "ratings.parquet" not in manifest["files"]
         with monkeypatch.context() as patch:
             patch.setattr(
                 PreparedModel, "materialize", lambda *a, **k: pytest.fail("cache miss")
             )
-            curated = tmp_path / f"{labels}-curated"
+            curated = tmp_path / f"{source}-curated"
             patch.setattr(
                 dataset,
                 "_read_release",
                 lambda *a: pytest.fail("candidate must bypass adapter"),
             )
             cli([*command, "--panel-dir", str(output), "--output", str(curated)])
-        _, curated_ratings = load_release(curated)
-        pd.testing.assert_frame_equal(ratings, curated_ratings)
+        pd.testing.assert_frame_equal(
+            reference, pd.read_parquet(curated / "reference_battles.parquet")
+        )

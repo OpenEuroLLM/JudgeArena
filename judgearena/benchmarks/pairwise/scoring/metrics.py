@@ -37,9 +37,17 @@ def _format_winrate(value: object) -> str:
 class PairwiseWinRateMetric:
     """Configured candidate win-rate calculation."""
 
-    def calculate(self, battles: pd.DataFrame) -> dict[str, object]:
-        frame = _pairwise_view(battles)
-        preferences = _preferences(frame)
+    reference_pref_col: str = "reference_pref"
+
+    def calculate(
+        self, battles: pd.DataFrame, *, historical_battles: pd.DataFrame | None = None
+    ) -> dict[str, object]:
+        pref_col = "pref"
+        if historical_battles is not None:
+            battles = historical_battles
+            pref_col = self.reference_pref_col
+        frame = _pairwise_view(battles, pref_col=pref_col)
+        preferences = _preferences(frame, pref_col)
         return compute_pref_summary(preferences).to_dict()
 
     @staticmethod

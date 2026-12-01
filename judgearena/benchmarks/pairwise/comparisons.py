@@ -71,6 +71,7 @@ def conversation_comparisons(
     turns: Literal["all", "last"] | tuple[int, ...] | None = None,
     *,
     source_ids: pd.Series | None = None,
+    allow_empty: bool = False,
 ) -> pd.DataFrame:
     """Expand each candidate pair into selected assistant-ending prefixes.
 
@@ -128,8 +129,20 @@ def conversation_comparisons(
                 item["reference_pref"] = float("nan")
             rows.append(item)
     if not rows:
+        if allow_empty:
+            return frame.iloc[:0].copy()
         raise ValueError("No conversation turns match the judging selection.")
     return pd.DataFrame(rows).set_index("comparison_id")
+
+
+def prepare_reference_comparisons(
+    sample: pd.DataFrame, *, turns=None, allow_empty=False
+) -> pd.DataFrame:
+    """Use physical battle IDs for judging normalized reference comparisons."""
+    comparisons = sample.set_index("battle_id", drop=False).assign(
+        instruction_id=sample["battle_id"].to_numpy(), cache_orientation="direct"
+    )
+    return conversation_comparisons(comparisons, turns, allow_empty=allow_empty)
 
 
 def select_reference_battles(battles: pd.DataFrame) -> pd.DataFrame:

@@ -137,24 +137,27 @@ def _metric_columns(values: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in flat.items() if not isinstance(v, (dict, list))}
 
 
+def _metric_scopes(
+    metric: dict[str, Any],
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Pair each set of metric values with its group, or an empty dict for overall."""
+    yield {}, metric
+    for field, groups in metric.get("groups", {}).items():
+        for group in groups:
+            yield {field: group["group"]}, group["values"]
+
+
 def _grouped_rows(
     result: dict[str, Any],
 ) -> Iterator[tuple[str | None, dict[str, Any]]]:
-    """Yield (breakdown field, metric row) pairs, with None marking overall scores."""
+    """Yield one display row per metric and scope."""
     for name, metric in result["metrics"].items():
-        identity = {"model": result["model"], "method": name}
-        values = _metric_columns(metric)
-        if values:
-            yield None, {**values, **identity}
-        for field, groups in metric.get("groups", {}).items():
-            for group in groups:
+        for group, values in _metric_scopes(metric):
+            columns = _metric_columns(values)
+            if columns or group:
                 yield (
-                    field,
-                    {
-                        **_metric_columns(group["values"]),
-                        **identity,
-                        field: group["group"],
-                    },
+                    next(iter(group), None),
+                    {**columns, "model": result["model"], "method": name, **group},
                 )
 
 
@@ -204,7 +207,29 @@ def submission_table(
         for field, row in _grouped_rows(result):
             rows.append((field, {**row, "entry_type": entry_type}))
 
-    for method in manifest["rating_metrics"]:
+    # Each frozen fit reports the same reference points for a given release and scope.
+    if manifest["schema_version"] >= 3:
+        reference_rows = {}
+        for _, result in results:
+            for method, metric in result["metrics"].items():
+                for group, values in _metric_scopes(metric):
+                    ratings = values.get("reference_ratings")
+                    if values.get("fit_mode") == "frozen" and isinstance(ratings, dict):
+                        for model, rating in ratings.items():
+                            key = (method, tuple(group.items()), model)
+                            reference_rows[key] = (
+                                next(iter(group), None),
+                                dict(
+                                    method=method,
+                                    model=model,
+                                    rating=rating,
+                                    entry_type="reference",
+                                    **group,
+                                ),
+                            )
+        rows.extend(reference_rows.values())
+
+    for method in manifest.get("rating_metrics", []):
         fields = method.get("breakdown_by")
         if fields is None:
             # Older releases fitted references in a single group, usually language.

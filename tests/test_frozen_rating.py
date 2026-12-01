@@ -98,7 +98,9 @@ def test_ordinary_frozen_scoring_reuses_candidate_fit_and_keeps_references_fixed
     battles["pref_hard"] = (
         (battles.pref > 0.5).astype(float).where(battles.pref != 0.5, 0.5)
     )
-    metric = BradleyTerryMetric(fit_mode="frozen", n_bootstraps=20)
+    metric = BradleyTerryMetric(
+        fit_mode="frozen", n_bootstraps=20, reference_pref_col="pref"
+    )
     result = metric.calculate(battles, seed=42)
     expected = fit_frozen_rating(
         candidate,
@@ -119,7 +121,9 @@ def test_ordinary_frozen_scoring_reuses_candidate_fit_and_keeps_references_fixed
     for mode in ("frozen", "joint"):
         for soft in (False, True):
             configured = BradleyTerryMetric(fit_mode=mode, soft=soft, n_bootstraps=20)
-            legacy = configured.calculate(battles, seed=42)
+            legacy = BradleyTerryMetric(
+                fit_mode=mode, soft=soft, n_bootstraps=20, reference_pref_col="pref"
+            ).calculate(battles, seed=42)
             current = configured.calculate(separated, seed=42)
             assert current["ratings"] == legacy["ratings"]
             assert current["rating"] == legacy["rating"]
@@ -139,7 +143,9 @@ def test_ordinary_frozen_scoring_reuses_candidate_fit_and_keeps_references_fixed
     changed.loc[changed.evaluation_model.notna(), "pref"] = 0.1
     assert metric.calculate(changed)["reference_ratings"] == result["reference_ratings"]
     assert (
-        BradleyTerryMetric(fit_mode="joint").calculate(battles)["ratings"]
+        BradleyTerryMetric(fit_mode="joint", reference_pref_col="pref").calculate(
+            battles
+        )["ratings"]
         != result["ratings"]
     )
 
@@ -203,3 +209,117 @@ def test_ordinary_elo_frozen_and_joint_replay(tmp_path, monkeypatch):
     joint_result = run(rescored, "joint")["bradley_terry"]
     assert joint_result["reference_anchor_battles"] == len(data.battles)
     assert joint_result["ratings"] == frozen["ratings"]
+
+
+@pytest.mark.parametrize("mode", ["joint", "frozen"])
+def test_reference_preference_selection_skips_missing_values(mode):
+    from dataclasses import replace
+
+    from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
+
+    candidate = pd.DataFrame(
+        {
+            "model_a": ["new", "new"],
+            "model_b": ["a", "b"],
+            "pref": [0.4, 0.2],
+            "evaluation_model": "new",
+            "question_id": [1, 2],
+        }
+    )
+    history = pd.DataFrame(
+        {
+            "model_a": "a",
+            "model_b": "b",
+            "reference_pref": [0.1, np.nan, 0.4],
+            "pref": [0.6, 0.9, np.nan],
+        }
+    )
+    initial = history.copy()
+    metric = BradleyTerryMetric(fit_mode=mode, baseline_model="a", n_bootstraps=8)
+    recorded = metric.calculate(candidate, reference_battles=history)
+    judged_metric = replace(metric, reference_pref_col="pref")
+    judged = judged_metric.calculate(candidate, reference_battles=history)
+    assert recorded["reference_ratings"]["b"] < 1000 < judged["reference_ratings"]["b"]
+    for col, configured, result in (
+        ("pref", judged_metric, judged),
+        ("reference_pref", metric, recorded),
+    ):
+        expected = configured.calculate(
+            candidate, reference_battles=history.dropna(subset=[col])
+        )
+        assert result["ratings"] == expected["ratings"]
+        if mode == "joint":
+            assert result["bootstrap_ratings"] == expected["bootstrap_ratings"]
+            assert result["reference_anchor_battles"] == 2
+        with pytest.raises(ValueError, match=col):
+            configured.calculate(candidate, reference_battles=history.drop(columns=col))
+        with pytest.raises(ValueError, match=col):
+            configured.calculate(
+                candidate, reference_battles=history.assign(**{col: np.nan})
+            )
+        unsupported = pd.concat(
+            [history, history.iloc[:1].assign(model_b="unrated", **{col: np.nan})],
+            ignore_index=True,
+        )
+        with pytest.raises(ValueError, match="unrated"):
+            configured.calculate(candidate, reference_battles=unsupported)
+    pd.testing.assert_frame_equal(history, initial)
+
+
+def test_historical_reference_bootstrap_uses_each_methods_selected_column():
+    from dataclasses import replace
+
+    from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
+
+    history = pd.DataFrame(
+        {
+            "model_a": "a",
+            "model_b": "b",
+            "question_id": range(4),
+            "pref": [0.75] * 4,
+            "reference_pref": [0.25] * 4,
+        }
+    )
+    metric = BradleyTerryMetric(baseline_model="a", n_bootstraps=4)
+    methods = [
+        ("recorded", metric),
+        ("judged", replace(metric, reference_pref_col="pref")),
+    ]
+    for name, configured in methods:
+        result = configured.calculate(history, seed=3)
+        draws = [draw["b"] for draw in result["bootstrap_ratings"]]
+        assert draws == pytest.approx([result["ratings"]["b"]] * 4)
+        assert (max(draws) < 1000) if name == "recorded" else (min(draws) > 1000)
+
+
+@pytest.mark.parametrize("mode", ["joint", "frozen"])
+def test_reference_fits_require_strong_connectivity_only_for_historical_outcomes(mode):
+    from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
+
+    history = pd.DataFrame(
+        {
+            "model_a": ["a", "b"],
+            "model_b": ["b", "a"],
+            "reference_pref": [0.0, 1.0],
+            "pref": [0.0, 0.0],
+        }
+    )
+    candidate = pd.DataFrame(
+        {
+            "evaluation_model": ["new"],
+            "model_a": ["new"],
+            "model_b": ["a"],
+            "pref": [0.0],
+        }
+    )
+    metric = BradleyTerryMetric(fit_mode=mode)
+    with pytest.raises(ValueError, match="disconnected"):
+        metric.calculate(history)
+    with pytest.raises(ValueError, match="disconnected"):
+        metric.calculate(candidate, reference_battles=history)
+
+    judged = BradleyTerryMetric(fit_mode=mode, reference_pref_col="pref")
+    result = judged.calculate(candidate, reference_battles=history)
+    assert result["reference_ratings"] == {"a": 1000.0, "b": 1000.0}
+    if mode == "frozen":
+        assert result["rating"] == float("inf")
