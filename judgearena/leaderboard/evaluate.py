@@ -24,9 +24,13 @@ from judgearena.leaderboard.release import (
     load_manifest,
 )
 from judgearena.leaderboard.submissions import result_rows
+from judgearena.log import get_logger
 
 if TYPE_CHECKING:
     from judgearena.config import RunStage
+
+
+logger = get_logger(__name__)
 
 
 def _verify_release_answers(
@@ -128,5 +132,5 @@ def evaluate_release(
         )
         + "\n"
     )
-    print(f"Results written to {output.resolve()}")
+    logger.info("Results written to %s", output.resolve())
     return pd.DataFrame(result_rows(evaluation))

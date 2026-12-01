@@ -10,6 +10,9 @@ from judgearena.leaderboard.evaluate import evaluate_release
 from judgearena.leaderboard.release import prepare_release, require_evaluation_stage
 from judgearena.leaderboard.settings import LeaderboardSettings
 from judgearena.leaderboard.submissions import add_submission, submission_table
+from judgearena.log import configure_logging, get_logger
+
+logger = get_logger(__name__)
 
 
 class LeaderboardCreateConfig(PreparationConfig):
@@ -85,17 +88,20 @@ def run_leaderboard_command(argv: list[str]) -> None:
         settings = LeaderboardSettings.model_validate(
             declaration.pop("leaderboard", {})
         )
+        cfg = PreparationConfig(**declaration)
+        configure_logging(cfg.run.verbosity, log_file=cfg.run.log_file)
         prepare_release(
-            PreparationConfig(**declaration),
+            cfg,
             settings,
             args.output,
             candidate=args.panel_dir,
         )
-        print(f"Release written to {args.output.resolve()}")
+        logger.info("Release written to %s", args.output.resolve())
     else:
         declaration = resolve_cli_config(
             overrides, config_path=args.config, allowed_sections={"model", "stage"}
         )
+        configure_logging()
         result = evaluate_release(
             args.leaderboard,
             declaration.get("model", {}),
