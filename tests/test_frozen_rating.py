@@ -201,5 +201,6 @@ def test_ordinary_elo_frozen_and_joint_replay(tmp_path, monkeypatch):
         ["--config", str(snapshot), "--protocol.scoring.metrics", json.dumps([joint])]
     )
     joint_result = run(rescored, "joint")["bradley_terry"]
+    assert joint_result["rating"] == joint_result["ratings"][cfg.model.name]
     assert joint_result["reference_anchor_battles"] == len(data.battles)
     assert joint_result["ratings"] == frozen["ratings"]
