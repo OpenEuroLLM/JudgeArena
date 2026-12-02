@@ -847,7 +847,11 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
     assert "winner" not in pd.read_parquet(first.parent / "annotations.parquet")
     metric = {
         "metric": "bradley_terry",
-        "parameters": {"soft": False, "fit_mode": "frozen"},
+        "parameters": {
+            "soft": False,
+            "fit_mode": "frozen",
+            "pooled_reference_breakdowns": ["judge"],
+        },
         "breakdown_by": ["lang", "judge"],
     }
     saved = build_run_config(

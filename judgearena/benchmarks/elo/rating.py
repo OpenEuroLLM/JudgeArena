@@ -81,6 +81,13 @@ def fit_reference_ratings(
             "Reference win graph is disconnected. A finite scale requires a strongly "
             "connected graph, with a directed path of wins between every pair of models."
         )
+    if baseline_model is not None and not (
+        labeled.model_a.eq(baseline_model).any()
+        or labeled.model_b.eq(baseline_model).any()
+    ):
+        raise ValueError(
+            f"Reference battles lack the configured rating anchor {baseline_model!r}."
+        )
     return fit_bradley_terry(labeled, pref_col=pref_col, baseline_model=baseline_model)
 
 

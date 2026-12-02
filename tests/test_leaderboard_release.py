@@ -20,6 +20,7 @@ from judgearena.leaderboard.release import (
     create_release,
     load_release,
     prepare_release,
+    release_inputs,
 )
 from judgearena.leaderboard.settings import LeaderboardSettings
 from judgearena.leaderboard.submissions import add_submission, submission_table
@@ -172,7 +173,7 @@ def test_reference_rating_validation(arena, tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("group_by", [None, "category"])
+@pytest.mark.parametrize("group_by", [None, "category", "method"])
 def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_by):
     cfg, battles, panel = arena
     release, output, collection = [
@@ -189,7 +190,7 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     for request in values["protocol"]["scoring"]["metrics"][:2]:
         request["parameters"]["reference_pref_col"] = "pref"
     if group_by:
-        values["protocol"]["scoring"]["metrics"][1]["breakdown_by"] = ["category"]
+        values["protocol"]["scoring"]["metrics"][1]["breakdown_by"] = [group_by]
     cfg = RunConfig(**values)
     cfg.run.seed = 73
     for request in cfg.resolved_task.spec.protocol.scoring.metrics:
@@ -240,7 +241,13 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     if group_by:
         assert set(table.entry_type) == {"reference", "submission"}
         assert set(table.method) == {"soft_elo"}
-        assert set(table[group_by]) == {"01", "02"}
+        column = "group.method" if group_by == "method" else group_by
+        assert set(table[column]) == {"01", "02"}
+        assert set(table.loc[table.entry_type == "submission", "model"]) == {
+            candidate.name
+        }
+        assert set(table.loc[table.entry_type == "reference", "model"]) == {"a", "b"}
+
     else:
         assert set(table.entry_type) == {
             "reference",
@@ -249,9 +256,24 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
         assert "lang" not in table
     assert set(first.method) == {"elo", "soft_elo", "pairwise_win_rate"}
 
+    # Adopt existing collections only after checking their entries.
+    binding = collection / ".collection-release"
+    binding.unlink()
+    original = entry.read_text()
+    entry.write_text(json.dumps({**json.loads(original), "version": "another-release"}))
+    with pytest.raises(ValueError, match="different release"):
+        add_submission(release, output, collection)
+    assert not binding.exists()
+    entry.write_text(original)
+    assert add_submission(release, output, collection) == entry
     other = tmp_path / "other"
     evaluate_release(release, ModelArgs(name="Dummy/other"), other)
-    add_submission(release, other, collection)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "judgearena.leaderboard.submissions._entries",
+            lambda *_: pytest.fail("rescanned collection"),
+        )
+        add_submission(release, other, collection)
     compare_columns = ["instruction_index", "model_b", "completion_b"]
     pd.testing.assert_frame_equal(
         pd.read_parquet(other / "outcomes.parquet")[compare_columns],
@@ -276,6 +298,11 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     assert (release / "reference_battles.parquet").read_bytes() == frozen
 
     receipt = replay / "release.json"
+    incomplete = json.loads(receipt.read_text())
+    incomplete["submission_files"].pop("config.yaml")
+    receipt.write_text(json.dumps(incomplete))
+    with pytest.raises(ValueError, match="checksums"):
+        add_submission(release, replay, collection)
     receipt.write_text(json.dumps({"version": "other", "files": {}}))
     with pytest.raises(ValueError, match="different release"):
         add_submission(release, replay, collection)
@@ -285,6 +312,54 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     (release / "reference_battles.parquet").write_text("tampered")
     with pytest.raises(ValueError, match="checksum"):
         load_release(release)
+
+
+def test_frozen_breakdown_requires_grouped_reference_battles(tmp_path, arena):
+    cfg, battles, panel = arena
+    values = cfg.model_dump(exclude={"resolved_task"})
+    for request in values["protocol"]["scoring"]["metrics"]:
+        request["breakdown_by"] = ["lang"]
+    release = tmp_path / "board"
+    create_release(
+        RunConfig(**values), battles.drop(columns="lang"), panel, release, version="v1"
+    )
+    out = tmp_path / "candidate"
+    evaluate_release(release, ModelArgs(name="Dummy/new"), out)
+    result = metrics(out)
+    assert "rating" in result["elo"]
+    assert "lang" in result["elo"]["breakdown_errors"]
+    assert "lang" not in result["elo"]["groups"]
+    assert len(result["pairwise_win_rate"]["groups"]["lang"]) == 2
+
+    collection = tmp_path / "entries"
+    assert submission_table(release, collection, breakdown="lang").empty
+    add_submission(release, out, collection)
+    grouped = submission_table(release, collection, breakdown="lang")
+    failed = grouped[grouped.method == "elo"]
+    assert failed.error.tolist() == [result["elo"]["breakdown_errors"]["lang"]]
+    assert set(grouped.loc[grouped.method == "pairwise_win_rate", "lang"]) == {
+        "de",
+        "en",
+    }
+
+    # Only the German reference pool lacks the configured anchor.
+    battles.loc[battles.lang == "de", "model_a"] = "c"
+    release = tmp_path / "missing-anchor"
+    create_release(RunConfig(**values), battles, panel, release, version="v2")
+    out = tmp_path / "partial"
+    evaluate_release(release, ModelArgs(name="Dummy/new"), out)
+    elo = metrics(out)["elo"]
+    assert "rating" in elo and [group["group"] for group in elo["groups"]["lang"]] == [
+        "en"
+    ]
+    entries = tmp_path / "partial-entries"
+    add_submission(release, out, entries)
+    grouped = submission_table(release, entries, breakdown="lang")
+    failure = grouped.query("method == 'elo' and lang == 'de'").iloc[0]
+    assert (
+        "anchor" in failure.error
+        and failure.error == elo["breakdown_errors"]["lang='de'"]
+    )
 
 
 def test_disconnected_winrate_release(tmp_path, arena):
@@ -308,6 +383,17 @@ def test_disconnected_winrate_release(tmp_path, arena):
     create_release(RunConfig(**values), disconnected, panel, winrate, version="wr")
     with pytest.raises(ValueError, match="new model"):
         evaluate_release(winrate, ModelArgs(name="panel-only"), tmp_path / "self")
+    # Model c appears in the history, but the panel only selected panel-only and b.
+    supplied = pd.DataFrame(
+        dict(
+            instruction_index=panel.battle_id, model="c", completion="candidate answer"
+        )
+    )
+    historical_submission = tmp_path / "c"
+    evaluate_release(
+        winrate, ModelArgs(name="c"), historical_submission, model_outputs=supplied
+    )
+    assert add_submission(winrate, historical_submission, tmp_path / "entries").exists()
     assert evaluate_release(
         winrate, candidate, tmp_path / "wr-run"
     ).method.tolist() == ["pairwise_win_rate"]
@@ -447,6 +533,16 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
     for flag in ("--seed", "--n-bootstraps"):
         with pytest.raises(SystemExit):
             cli(command + [flag, "7"])
+    long_name = "candidate/" + "x" * 260
+    evaluate_release(
+        release,
+        {"name": long_name},
+        tmp_path / "long-name",
+        model_outputs=outputs.assign(
+            model=outputs.model.where(outputs.model != "candidate", long_name)
+        ),
+    )
+    assert (tmp_path / "long-name/annotations.csv").is_file()
 
 
 def test_custom_criteria_task_and_portable_replay(tmp_path, capsys):
@@ -633,9 +729,15 @@ def test_sampled_opponent_panel_replays_ordinary_run(arena, tmp_path, monkeypatc
 
     values["protocol"]["scoring"]["metrics"] = [{"metric": "pairwise_win_rate"}]
     cfg = RunConfig(**values)
-    data = PreferenceData.from_battles(battles.drop(columns="reference_pref"))
+    data = PreferenceData.from_battles(
+        battles.drop(columns=["reference_pref", "split_group"])
+    )
     unlabeled = tmp_path / "panel-only"
     prepare_release(cfg, LeaderboardSettings(version="v2"), unlabeled, data=data)
+    assert (
+        pd.read_parquet(unlabeled / "reference_battles.parquet").split_group.nunique()
+        == 1
+    )
     assert "outcomes.parquet" not in load_release(unlabeled)[0]["files"]
     evaluate_release(unlabeled, cfg.model, tmp_path / "winrate")
     assert (
@@ -676,6 +778,10 @@ def test_joint_and_frozen_metrics_use_task_references(
     )
     assert ("reference_battles.parquet" in manifest["files"]) == has_references
     evaluate_release(release, ModelArgs(name=cfg.model.name), replay)
+    restored, options = release_inputs(release, manifest)
+    python_replay = tmp_path / "python-replay"
+    run_benchmark(cfg, data=restored, output_dir=python_replay, **options)
+    assert metrics(python_replay) == metrics(replay)
     assert metrics(replay)["joint"] == metrics(direct)["joint"]
     if has_references:
         assert (
@@ -775,12 +881,36 @@ def test_missing_reference_pref_does_not_start_inference(arena, tmp_path, monkey
     values = cfg.model_dump(exclude={"resolved_task"})
     values["model"] = {"name": "Dummy/candidate"}
     values["protocol"]["baseline"] = {"strategy": "recorded_opponents"}
-    values["protocol"]["scoring"]["metrics"][0]["parameters"]["reference_pref_col"] = (
-        "pref"
+    requests = values["protocol"]["scoring"]["metrics"]
+    requests[0]["parameters"]["reference_pref_col"] = "pref"
+    component = tmp_path / "metric.py"
+    component.write_text(
+        "from judgearena.benchmarks.pairwise.scoring.metrics import PairwiseWinRateMetric\n"
+        "class RequiresGold(PairwiseWinRateMetric):\n"
+        "    def validate_references(self, battles, **kwargs):\n"
+        "        battles['gold']\n"
     )
-    cfg = RunConfig(**values)
+    values["protocol"]["scoring"]["metrics"] = [
+        *requests,
+        {"metric": f"{component}:RequiresGold", "name": "requires_gold"},
+    ]
     data = PreferenceData.from_battles(battles)
+    mixed = RunConfig(**values)
+    run_benchmark(mixed, data=data, output_dir=tmp_path / "mixed")
+    expected = metrics(tmp_path / "mixed")
+    assert "gold" in expected["requires_gold"]["error"]
+    assert "pref" in expected["elo"]["error"]
+    assert "rating" in expected["soft_elo"]
+    assert "winrate" in expected["pairwise_win_rate"]
     monkeypatch.setattr(PreparedModel, "materialize", no_inference)
+    mixed_board = tmp_path / "mixed-board"
+    prepare_release(mixed, LeaderboardSettings(version="mixed"), mixed_board, data=data)
+    evaluate_release(mixed_board, mixed.model, tmp_path / "mixed-replay")
+    assert metrics(tmp_path / "mixed-replay") == expected
+
+    values["protocol"]["scoring"]["metrics"] = requests[:1]
+    cfg = RunConfig(**values)
+    cfg.model.name = "Dummy/unused"
     board = tmp_path / "board"
     prepare_release(cfg, LeaderboardSettings(version="v1"), board, data=data)
     with pytest.raises(ValueError, match="pref"):

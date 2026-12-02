@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from ast import literal_eval
 from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
@@ -40,16 +41,34 @@ def _check_bootstrap(record: dict[str, Any], expected: dict[str, Any]) -> None:
             )
 
 
+def _check_collection_release(record: dict[str, Any], manifest: dict[str, Any]) -> None:
+    if any(record.get(key) != manifest[key] for key in ("version", "files")):
+        raise ValueError("Collection contains a different release")
+    _check_bootstrap(record["bootstrap"], bootstrap_settings(manifest))
+
+
 def _entries(collection: str | Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    """Read a collection only if every entry matches the release and bootstrap settings."""
+    """Read each model's result after checking its release identity."""
+    collection = Path(collection)
+    binding = collection / filenames.COLLECTION_RELEASE
+    if binding.exists():
+        _check_collection_release(json.loads(binding.read_text()), manifest)
     entries = []
-    for path in sorted(Path(collection).glob("*.json")):
+    for path in sorted(collection.glob("*.json")):
         entry = json.loads(path.read_text())
-        if any(entry.get(key) != manifest[key] for key in ("version", "files")):
-            raise ValueError("Collection contains a different release")
-        _check_bootstrap(entry["bootstrap"], bootstrap_settings(manifest))
+        _check_collection_release(entry, manifest)
         entries.append(entry)
     return entries
+
+
+def _write_collection_file(path: Path, payload: dict[str, Any]) -> None:
+    """Expose the complete JSON file in one rename."""
+    with TemporaryDirectory(dir=path.parent) as staging:
+        staged = Path(staging) / path.name
+        with staged.open("w") as stream:
+            json.dump(payload, stream, indent=2)
+            stream.write("\n")
+        staged.replace(path)
 
 
 def _result_metrics(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -75,10 +94,15 @@ def add_submission(
     files = receipt.get("submission_files", {})
     if not files:
         raise ValueError("Submission has no artifact checksums; replay it first")
-    verify_files(submission, files)
     if filenames.EVALUATION not in files:
         raise ValueError("Submission has no evaluation manifest; replay it first")
+    manifest_checksum = files[filenames.EVALUATION]
+    verify_files(submission, {filenames.EVALUATION: manifest_checksum})
     evaluation = load_evaluation(submission / filenames.EVALUATION)
+    if files != {**evaluation["files"], filenames.EVALUATION: manifest_checksum}:
+        raise ValueError(
+            "Submission receipt checksums differ from the evaluation manifest"
+        )
     result = {"model": evaluation["model"], "metrics": evaluation["metrics"]}
     config_path = evaluation["artifacts"]["config"]
     outcomes_hash = metric_data_checksum(
@@ -91,14 +115,17 @@ def add_submission(
         if config.get("meta_eval") is not None
         else config["model"]["name"]
     )
-    if model != evaluated_model or model in manifest.get("model_names", []):
+    if model != evaluated_model or model in manifest["opponent_models"]:
         raise ValueError(
             "Submission model does not match its config or is a reference model"
         )
-    entry = {
-        "bootstrap": intervals,
+    identity = {
         "version": manifest["version"],
         "files": manifest["files"],
+        "bootstrap": intervals,
+    }
+    entry = {
+        **identity,
         "result": result,
         "submission": str(submission.resolve()),
         "submission_files": files,
@@ -106,69 +133,128 @@ def add_submission(
     }
     collection.mkdir(parents=True, exist_ok=True)
     target = collection / (hashlib.sha256(model.encode()).hexdigest() + ".json")
-    # Check release membership and model identity together, even on the first add.
+    binding = collection / filenames.COLLECTION_RELEASE
     with FileLock(collection / ".collection.lock"):
-        _entries(collection, manifest)
+        bound = binding.exists()
+        if bound:
+            _check_collection_release(json.loads(binding.read_text()), manifest)
+        else:
+            # Check all entries once when adopting an older collection.
+            _entries(collection, manifest)
         if target.exists():
             previous = json.loads(target.read_text())
+            _check_collection_release(previous, manifest)
             if (
-                previous["result"]["model"] == model
-                and previous["outcomes_sha256"] == outcomes_hash
-                and _result_metrics(previous["result"]) == _result_metrics(result)
+                previous["result"]["model"] != model
+                or previous["outcomes_sha256"] != outcomes_hash
+                or _result_metrics(previous["result"]) != _result_metrics(result)
             ):
-                return target
-            raise ValueError(
-                "Conflicting submission for this model: outcomes or scores differ"
-            )
-        with TemporaryDirectory(dir=collection) as staging:
-            staged = Path(staging) / target.name
-            with staged.open("w") as stream:
-                json.dump(entry, stream, indent=2)
-                stream.write("\n")
-            staged.replace(target)
+                raise ValueError(
+                    "Conflicting submission for this model: outcomes or scores differ"
+                )
+        else:
+            _write_collection_file(target, entry)
+        if not bound:
+            _write_collection_file(binding, identity)
     return target
 
 
 def _metric_columns(values: dict[str, Any]) -> dict[str, Any]:
     """Flatten scalar metric values into columns, leaving groups for separate rows."""
     flat = pd.json_normalize(
-        {k: v for k, v in values.items() if k != "groups"}
+        {k: v for k, v in values.items() if k not in {"groups", "breakdown_errors"}}
     ).to_dict("records")[0]
     return {k: v for k, v in flat.items() if not isinstance(v, (dict, list))}
 
 
 def _metric_scopes(
-    metric: dict[str, Any],
+    metric: dict[str, Any], declared: tuple[str, ...] = ()
 ) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-    """Pair each set of metric values with its group, or an empty dict for overall."""
+    """Pair metric values or errors with their group. An empty dict means overall."""
     yield {}, metric
-    for field, groups in metric.get("groups", {}).items():
-        for group in groups:
+    groups = metric.get("groups", {})
+    for field, entries in groups.items():
+        for group in entries:
             yield {field: group["group"]}, group["values"]
+    errors = metric.get("breakdown_errors", {})
+    for scope, error in errors.items():
+        if scope in declared or scope in groups or "=" not in scope:
+            yield {scope: None}, {"error": error}
+        else:
+            # Scoring records a failed group as field=repr(value).
+            field, _, value = scope.partition("=")
+            try:
+                value = literal_eval(value)
+            except (ValueError, SyntaxError):
+                pass
+            yield {field: value}, {"error": error}
+    if "error" in metric:
+        for field in declared:
+            if field not in groups and field not in errors:
+                yield {field: None}, {"error": metric["error"]}
 
 
-def _grouped_rows(
+def _add_group_columns(
+    rows: list[tuple[dict[str, Any], dict[str, Any]]], fields: set[str]
+) -> dict[str, str]:
+    """Name group columns once per table so a group never overwrites a score or identity."""
+    occupied = {"model", "method", "entry_type"}
+    occupied.update(key for _, values in rows for key in values)
+    labels = {field: field for field in fields - occupied}
+    for field in sorted(fields & occupied):
+        label = "group." + field
+        while label in occupied or label in labels.values():
+            label = "group." + label
+        labels[field] = label
+    for group, values in rows:
+        values.update((labels[field], value) for field, value in group.items())
+    return labels
+
+
+def _model_rows(
     result: dict[str, Any],
-) -> Iterator[tuple[str | None, dict[str, Any]]]:
-    """Yield one display row per metric and scope."""
+    declared: dict[str, tuple[str, ...]],
+    *,
+    entry_type: str | None = None,
+    include_references: bool = False,
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Yield a model’s metric results and, when requested, its frozen reference ratings."""
     for name, metric in result["metrics"].items():
-        for group, values in _metric_scopes(metric):
+        for group, values in _metric_scopes(metric, declared.get(name, ())):
             columns = _metric_columns(values)
             if columns or group:
-                yield (
-                    next(iter(group), None),
-                    {**columns, "model": result["model"], "method": name, **group},
-                )
+                row = {**columns, "model": result["model"], "method": name}
+                if entry_type is not None:
+                    row["entry_type"] = entry_type
+                yield group, row
+            ratings = values.get("reference_ratings")
+            if (
+                include_references
+                and values.get("fit_mode") == "frozen"
+                and isinstance(ratings, dict)
+            ):
+                for model, rating in ratings.items():
+                    yield (
+                        group,
+                        dict(
+                            method=name,
+                            model=model,
+                            rating=rating,
+                            entry_type="reference",
+                        ),
+                    )
 
 
 def result_rows(
     result: dict[str, Any], *, overall: bool = False, breakdown: str | None = None
 ) -> list[dict[str, Any]]:
     """Select overall scores or a named breakdown from a single model’s metrics."""
+    rows = list(_model_rows(result, {}))
+    _add_group_columns(rows, {field for group, _ in rows for field in group})
     return [
         row
-        for field, row in _grouped_rows(result)
-        if (not overall or field is None) and (breakdown is None or field == breakdown)
+        for group, row in rows
+        if (not overall or not group) and (breakdown is None or breakdown in group)
     ]
 
 
@@ -199,35 +285,28 @@ def submission_table(
                 ("historical_reference", {"model": model, "metrics": metrics})
             )
 
+    declared = {
+        spec.get("name") or spec["metric"]: tuple(spec.get("breakdown_by", ()))
+        for spec in manifest.get("metrics", [])
+    }
+    available = {field for fields in declared.values() for field in fields}
     rows = []
-    available = set()
+    seen_references = set()
     for entry_type, result in results:
         for metric in result["metrics"].values():
             available.update(metric.get("groups", {}))
-        for field, row in _grouped_rows(result):
-            rows.append((field, {**row, "entry_type": entry_type}))
-
-    # Each frozen fit reports the same reference points for a given release and scope.
-    if manifest["schema_version"] >= 3:
-        reference_rows = {}
-        for _, result in results:
-            for method, metric in result["metrics"].items():
-                for group, values in _metric_scopes(metric):
-                    ratings = values.get("reference_ratings")
-                    if values.get("fit_mode") == "frozen" and isinstance(ratings, dict):
-                        for model, rating in ratings.items():
-                            key = (method, tuple(group.items()), model)
-                            reference_rows[key] = (
-                                next(iter(group), None),
-                                dict(
-                                    method=method,
-                                    model=model,
-                                    rating=rating,
-                                    entry_type="reference",
-                                    **group,
-                                ),
-                            )
-        rows.extend(reference_rows.values())
+        for group, row in _model_rows(
+            result,
+            declared,
+            entry_type=entry_type,
+            include_references=manifest["schema_version"] >= 3,
+        ):
+            if row["entry_type"] == "reference":
+                key = (row["method"], row["model"], tuple(group.items()))
+                if key in seen_references:
+                    continue
+                seen_references.add(key)
+            rows.append((group, row))
 
     for method in manifest.get("rating_metrics", []):
         fields = method.get("breakdown_by")
@@ -240,21 +319,27 @@ def submission_table(
             "records"
         ):
             field = next((key for key in fields if pd.notna(row[key])), None)
-            rows.append((field, {**row, "entry_type": "reference"}))
+            group = {field: row[field]} if field is not None else {}
+            for column in fields:
+                row.pop(column, None)
+            rows.append((group, {**row, "entry_type": "reference"}))
 
+    available.update(field for group, _ in rows for field in group)
     if breakdown is not None and breakdown not in available:
         raise ValueError(
             f"Unknown breakdown: {breakdown}; available: {sorted(available)}"
         )
+    labels = _add_group_columns(rows, available)
     fields = dict.fromkeys(key for _, row in rows for key in row)
     table = pd.DataFrame(
         [
             row
-            for field, row in rows
-            if (not overall and breakdown is None) or field == breakdown
+            for group, row in rows
+            if (not overall or not group) and (breakdown is None or breakdown in group)
         ],
         columns=list(fields),
     )
+    breakdown = labels[breakdown] if breakdown is not None else None
     if breakdown is not None and breakdown not in table:
         table[breakdown] = pd.Series(dtype=object)
     order = [

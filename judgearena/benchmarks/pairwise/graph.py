@@ -145,8 +145,8 @@ def opponent_panel(rows: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def recorded_battles(cfg: RunConfig, data: CompletionData) -> pd.DataFrame:
-    """Keep usable recorded battles and attach split groups when a metric requests them."""
+def recorded_battles(data: CompletionData) -> pd.DataFrame:
+    """Keep usable battles and identify rows that share a session or prompt."""
     from judgearena.datasets.data import PreferenceData
 
     if not isinstance(data, PreferenceData):
@@ -156,10 +156,7 @@ def recorded_battles(cfg: RunConfig, data: CompletionData) -> pd.DataFrame:
     for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
         valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))
     battles = battles.loc[valid]
-    if "split_group" not in battles and any(
-        request.parameters.get("bootstrap_group") == "split_group"
-        for request in cfg.resolved_protocol.scoring.metrics
-    ):
+    if "split_group" not in battles:
         return battles.assign(split_group=comparison_groups(battles))
     return battles
 
@@ -213,7 +210,7 @@ def prepare_reference_panel(
     records each chosen opponent and candidate side using rng or the run seed.
     """
 
-    battles = recorded_battles(cfg, data)
+    battles = recorded_battles(data)
     references = battles
     cap = max_reference_comparisons
     if cap is not None and len(references) > cap:

@@ -20,7 +20,6 @@ from judgearena.artifacts import (
 from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.artifacts.generation import read_answers, save_generation
 from judgearena.battles import judged_battles
-from judgearena.benchmarks.elo.scoring import validate_reference_preferences
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.pairwise.calibration import freeze_preference_temperature
 from judgearena.benchmarks.pairwise.comparisons import (
@@ -40,7 +39,11 @@ from judgearena.benchmarks.pairwise.judging import (
     prepare_pairwise_judging,
     prepare_recorded_references,
 )
-from judgearena.benchmarks.scoring import build_metrics, calculate_metrics
+from judgearena.benchmarks.scoring import (
+    build_metrics,
+    calculate_metrics,
+    validate_metric_references,
+)
 from judgearena.datasets import load_task_data, resolve_dataset_filters
 from judgearena.datasets.data import PreferenceData, with_instruction_metadata
 from judgearena.evaluate import (
@@ -146,7 +149,7 @@ def run_evaluation(
             resolve_dataset_filters(resolved_task, cfg.run.filters)
         )
     battles = (
-        recorded_battles(cfg, task_data)
+        recorded_battles(task_data)
         if should_sample_opponents
         or (not independent and isinstance(task_data, PreferenceData))
         else None
@@ -212,26 +215,17 @@ def run_evaluation(
         raise ValueError("Historical annotation requires recorded reference battles")
     if metrics is None:
         metrics = build_metrics(resolved_task.spec.protocol.scoring.metrics)
-    if prepared_references is not None:
-        validate_reference_preferences(
-            prepared_references,
-            [metric for _, metric in metrics],
-            annotate_references=False,
+    history = battles if battles is not None else prepared_references
+    if history is not None:
+        annotate = battles is not None and cfg.preference_settings.annotate_references
+        metrics = validate_metric_references(
+            metrics,
+            history,
+            annotate_references=annotate,
+            runtime_by_metric=metric_runtime,
         )
-    if battles is not None:
-        validate_reference_preferences(
-            battles,
-            (
-                metric
-                for request, metric in metrics
-                if not {"reference_ratings", "reference_battles"}.intersection(
-                    (metric_runtime or {}).get(request.name or request.metric, {})
-                )
-            ),
-            annotate_references=cfg.preference_settings.annotate_references,
-        )
-        if cfg.preference_settings.annotate_references:
-            cfg = freeze_preference_temperature(cfg, battles, rng=comparison_rng)
+        if annotate:
+            cfg = freeze_preference_temperature(cfg, history, rng=comparison_rng)
     resolved_prompt = resolve_run_judge_prompt(
         resolved_task,
         cfg.judge,
@@ -310,7 +304,11 @@ def run_evaluation(
         )
     judge_prompt_variants = judgment_metadata["judge_prompts"]
     annotations = annotations.assign(judge=cfg.judge.model)
-    write_annotations(annotations, res_folder / f"{name}-annotations.csv")
+    write_annotations(
+        annotations,
+        res_folder
+        / ("annotations.csv" if output_dir is not None else f"{name}-annotations.csv"),
+    )
 
     metric_data = (
         annotations
@@ -454,17 +452,18 @@ def run_evaluation(
         "answers": res_folder / filenames.ANSWERS,
         "annotations": res_folder / filenames.ANNOTATIONS,
     }
-    if reference_scores is not None:
-        artifacts["reference_battles"] = res_folder / "reference-battles.parquet"
-        write_annotations(reference_scores, artifacts["reference_battles"])
-    if reference_annotations is not None:
-        artifacts["reference_annotations"] = (
-            res_folder / "reference-annotations.parquet"
-        )
-        write_annotations(reference_annotations, artifacts["reference_annotations"])
-    if reference_outcomes is not None:
-        artifacts["reference_outcomes"] = res_folder / "reference-outcomes.parquet"
-        write_annotations(reference_outcomes, artifacts["reference_outcomes"])
+    for role, filename, frame in (
+        ("reference_battles", filenames.RUN_REFERENCE_BATTLES, reference_scores),
+        (
+            "reference_annotations",
+            filenames.RUN_REFERENCE_ANNOTATIONS,
+            reference_annotations,
+        ),
+        ("reference_outcomes", filenames.RUN_REFERENCE_OUTCOMES, reference_outcomes),
+    ):
+        if frame is not None:
+            artifacts[role] = res_folder / filename
+            write_annotations(frame, artifacts[role])
     manifest = finish_evaluation(
         res_folder,
         report,

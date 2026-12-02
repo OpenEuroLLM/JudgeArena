@@ -31,7 +31,7 @@ from judgearena.datasets.data import (
     PreferenceData,
     restore_nested_columns,
 )
-from judgearena.tasks.schema import RecordedOpponents
+from judgearena.tasks.schema import MetricSpec, RecordedOpponents
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
@@ -63,10 +63,9 @@ def write_completion_inputs(
     instructions, plan = prepare_completion_inputs(cfg, data.instructions)
     models = plan.unique_models if plan is not None else []
     if cfg.resolved_protocol.runner == "pairwise" and isinstance(data, PreferenceData):
-        battles = recorded_battles(cfg, data)
+        battles = recorded_battles(data)
         cfg = freeze_preference_temperature(cfg, battles)
         write_reference_inputs(cfg, battles, stage)
-        models = sorted(set(models) | set(battles.model_a) | set(battles.model_b))
     elif (
         cfg.resolved_protocol.runner == "pairwise"
         and cfg.preference_settings.annotate_references
@@ -88,7 +87,7 @@ def write_completion_inputs(
         )
     return cfg, dict(
         input="baseline" if plan is not None else "independent",
-        model_names=models,
+        opponent_models=models,
     )
 
 
@@ -223,12 +222,11 @@ def write_recorded_inputs(
         instructions.to_parquet(output / filenames.INSTRUCTIONS)
     panel.to_parquet(output / filenames.PANEL, index=False)
     write_reference_inputs(cfg, battles, output)
-    model_names = set(battles.model_a) | set(battles.model_b)
     if heldout is not None:
         heldout.to_parquet(output / filenames.HELDOUT_BATTLES, index=False)
     return cfg, dict(
         input="graph",
-        model_names=sorted(set(model_names) | set(panel.opponent_model)),
+        opponent_models=sorted(panel.opponent_model.unique()),
     )
 
 
@@ -240,11 +238,7 @@ def read_answer_inputs(
     cfg: RunConfig | None = None,
     ratings: pd.DataFrame | None = None,
 ) -> tuple[CompletionData, dict[str, Any]]:
-    """Restore instructions and model outputs, plus runner options for this release.
-
-    With cfg, bind the saved panel or baseline assignments and any scoring inputs
-    needed by that stage. Without cfg, graph releases expose the panel for inspection.
-    """
+    """Bind the saved instructions, opponents and scoring inputs for the requested stage."""
     from judgearena.benchmarks.pairwise.baselines import BaselinePlan
     from judgearena.datasets.data import CompletionData
 
@@ -280,22 +274,13 @@ def read_answer_inputs(
             panel["instruction_id"] = panel.index
             instructions = panel.drop(columns=panel.filter(regex="_b$").columns)
             panel["instruction_index"] = panel.index
-        if cfg is None:
-            # Python callers can inspect a panel without binding a candidate.
-            options = {
-                "frozen": {
-                    "panel": panel,
-                    "ratings": ratings,
-                    "methods": manifest.get("rating_metrics", []),
-                }
-            }
-        else:
-            options = {"opponent_panel": panel}
-            options["sampling_metadata"] = {"sampling_mode": "fixed"}
-    if cfg is not None:
-        # Filters may refer to original battle columns absent from the saved instructions.
-        options["inputs_selected"] = True
-    if cfg is not None and cfg.stage != "generate":
+        options = {
+            "opponent_panel": panel,
+            "sampling_metadata": {"sampling_mode": "fixed"},
+        }
+    # Filters may refer to original battle columns absent from the saved instructions.
+    options["inputs_selected"] = True
+    if cfg is None or cfg.stage != "generate":
         if manifest["schema_version"] >= 3:
             if filenames.REFERENCE_BATTLES in manifest["files"]:
                 options["prepared_references"] = restore_nested_columns(
@@ -303,10 +288,15 @@ def read_answer_inputs(
                 )
             return CompletionData(instructions, model_outputs), options
         methods = manifest.get("rating_metrics", [])
-        requests = cfg.resolved_protocol.scoring.metrics
+        requests = (
+            cfg.resolved_protocol.scoring.metrics
+            if cfg is not None
+            else [MetricSpec.model_validate(spec) for spec in manifest["metrics"]]
+        )
         runtime = {}
         if methods:
-            ratings = read_reference_ratings(release, manifest)
+            if ratings is None:
+                ratings = read_reference_ratings(release, manifest)
             metrics, runtime = frozen_metric_inputs(
                 requests,
                 ratings=ratings,

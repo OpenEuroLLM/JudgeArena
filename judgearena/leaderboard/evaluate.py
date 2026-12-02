@@ -11,7 +11,6 @@ import yaml
 
 from judgearena.artifacts import filenames
 from judgearena.artifacts.evaluation import load_evaluation, verify_files
-from judgearena.benchmarks.registry import resolve_benchmark
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.config import (
     CandidateModelArgs,
@@ -22,6 +21,7 @@ from judgearena.leaderboard.release import (
     bootstrap_settings,
     checksum,
     load_manifest,
+    release_inputs,
 )
 from judgearena.leaderboard.submissions import result_rows
 from judgearena.log import get_logger
@@ -84,7 +84,7 @@ def evaluate_release(
     if isinstance(model, CandidateModelArgs):
         model = model.model_dump(exclude_unset=True)
     candidate = CandidateModelArgs.model_validate(model, extra="forbid")
-    if not candidate.name or candidate.name in manifest.get("model_names", []):
+    if not candidate.name or candidate.name in manifest["opponent_models"]:
         raise ValueError("Submission needs a new model/checkpoint name")
     prepared = load_config(
         release / filenames.EXECUTION_DIR / filenames.CONFIG,
@@ -98,10 +98,8 @@ def evaluate_release(
     identity = {key: manifest[key] for key in ("version", "files")}
     if answers is not None:
         _verify_release_answers(answers, cfg.model, identity)
-    assert cfg.resolved_task is not None
-    adapter = resolve_benchmark(cfg.resolved_task).adapter
-    data, options = adapter.read_inputs(
-        release, manifest, model_outputs=model_outputs, cfg=cfg
+    data, options = release_inputs(
+        release, manifest, cfg=cfg, model_outputs=model_outputs
     )
     result_path = run_benchmark(cfg, data=data, output_dir=output, **options)
     if stage == "generate":

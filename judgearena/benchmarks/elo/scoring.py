@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
@@ -50,6 +50,7 @@ class BradleyTerryMetric:
     fit_mode: Literal["joint", "frozen"] = "joint"
     reference_min_battles: int = 0
     bootstrap_group: str = "question_id"
+    pooled_reference_breakdowns: Sequence[str] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -57,6 +58,13 @@ class BradleyTerryMetric:
             or self.reference_min_battles < 0
         ):
             raise ValueError("reference_min_battles must be a non-negative integer")
+        if not isinstance(self.pooled_reference_breakdowns, (tuple, list)) or not all(
+            isinstance(field, str) and field
+            for field in self.pooled_reference_breakdowns
+        ):
+            raise ValueError(
+                "pooled_reference_breakdowns must be a list of column names"
+            )
         if self.fit_mode not in {"joint", "frozen"}:
             raise ValueError("fit_mode must be frozen or joint")
         if type(self.n_bootstraps) is not int or self.n_bootstraps < 0:
@@ -77,6 +85,34 @@ class BradleyTerryMetric:
             )
         values = references[self.reference_pref_col]
         return preference_values(values) if self.soft else hard_preferences(values)
+
+    def group_references(self, references: pd.DataFrame, field: str) -> bool:
+        """Use group-specific references unless this breakdown requests a pooled scale."""
+        if field in self.pooled_reference_breakdowns:
+            return False
+        if self.fit_mode == "frozen" and field not in references:
+            raise ValueError(f"Reference battles lack breakdown column {field!r}.")
+        return field in references
+
+    def validate_references(
+        self,
+        battles: pd.DataFrame,
+        *,
+        annotate_references: bool,
+        runtime: Mapping[str, object],
+    ) -> None:
+        """Check the selected column unless the judge will supply it."""
+        if runtime.get("reference_ratings") is not None:
+            return
+        prepared = runtime.get("reference_battles")
+        if isinstance(prepared, pd.DataFrame):
+            battles = prepared
+        elif annotate_references and self.reference_pref_col == "pref":
+            return
+        if not self.reference_preferences(battles).notna().any():
+            raise ValueError(
+                f"No valid reference judgments in {self.reference_pref_col!r}."
+            )
 
     def calculate(
         self,
@@ -197,15 +233,18 @@ class BradleyTerryMetric:
         reference_battles = scoring_battles.loc[
             scoring_battles.evaluation_model.isna()
         ].dropna(subset=["rating_pref"])
-        fitted_references = (
-            fit_reference_ratings(
+        # A joint fit can anchor on the candidate. A historical-only comparison cannot.
+        fitted_references = {}
+        if not reference_battles.empty and (
+            self.baseline_model is None
+            or self.baseline_model
+            in (set(reference_battles.model_a) | set(reference_battles.model_b))
+        ):
+            fitted_references = fit_reference_ratings(
                 reference_battles,
                 pref_col="rating_pref",
                 baseline_model=self.baseline_model,
             )
-            if not reference_battles.empty
-            else {}
-        )
 
         battle_counts: dict[str, int] = {}
         for model in pd.concat(
@@ -432,21 +471,6 @@ class BradleyTerryMetric:
         else:
             lines.append("No overlapping arena models to compute MAE.")
         return "\n".join(lines)
-
-
-def validate_reference_preferences(
-    battles: pd.DataFrame, metrics: Iterable[object], *, annotate_references: bool
-) -> None:
-    """Check each historical input before running candidate or reference inference."""
-    for metric in metrics:
-        if not isinstance(metric, BradleyTerryMetric):
-            continue
-        if annotate_references and metric.reference_pref_col == "pref":
-            continue
-        if not metric.reference_preferences(battles).notna().any():
-            raise ValueError(
-                f"No valid reference judgments in {metric.reference_pref_col!r}."
-            )
 
 
 def frozen_metric_inputs(

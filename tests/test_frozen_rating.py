@@ -132,6 +132,8 @@ def test_ordinary_frozen_scoring_reuses_candidate_fit_and_keeps_references_fixed
                 assert current["ci_high"] == legacy["ci_high"]
             else:
                 assert current["bootstrap_ratings"] == legacy["bootstrap_ratings"]
+    joint = BradleyTerryMetric(fit_mode="joint", baseline_model="new", n_bootstraps=0)
+    assert joint.calculate(separated)["ratings"]["new"] == pytest.approx(1000)
     pd.testing.assert_frame_equal(separated, original)
     island = references.assign(model_a="c", model_b="d")
     unlabeled_bridge = references.iloc[:1].assign(model_b="c", pref=np.nan)

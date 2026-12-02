@@ -201,6 +201,33 @@ def build_metrics(
     return tuple(configured)
 
 
+def validate_metric_references(
+    metrics: ConfiguredMetrics,
+    battles: pd.DataFrame,
+    *,
+    annotate_references: bool,
+    runtime_by_metric: MetricRuntime | None = None,
+) -> ConfiguredMetrics:
+    """Keep failures in the report, or stop before inference if no metric can run."""
+    checked: list[ConfiguredMetric] = []
+    for request, metric in metrics:
+        validate = getattr(metric, "validate_references", None)
+        overrides = (runtime_by_metric or {}).get(request.name or request.metric, {})
+        if validate is not None:
+            try:
+                validate(
+                    battles,
+                    annotate_references=annotate_references,
+                    runtime=overrides,
+                )
+            except Exception as exc:
+                metric = exc
+        checked.append((request, metric))
+    if checked and all(isinstance(metric, Exception) for _, metric in checked):
+        raise ValueError("; ".join(str(error) for _, error in checked))
+    return tuple(checked)
+
+
 def prefetch_metrics(requests: Sequence[MetricRequest]) -> None:
     """Prepare external scoring assets, failing if a metric cannot be prepared."""
     for _, metric in build_metrics(requests, strict=True):
@@ -265,12 +292,21 @@ def calculate_metrics(
             for field in request.breakdown_by:
                 try:
                     entries = []
+                    grouped_inputs = {}
+                    for source in ("reference_battles", "historical_battles"):
+                        references = kwargs.get(source)
+                        if references is None:
+                            continue
+                        group_references = getattr(metric, "group_references", None)
+                        if group_references is not None:
+                            if not group_references(references, field):
+                                continue
+                        elif field not in references:
+                            continue
+                        grouped_inputs[source] = references
                     for key, group in battles.groupby(field, sort=False, dropna=False):
                         group_kwargs = kwargs.copy()
-                        for source in ("reference_battles", "historical_battles"):
-                            references = kwargs.get(source)
-                            if references is None or field not in references:
-                                continue
+                        for source, references in grouped_inputs.items():
                             values_by_group = references[field]
                             mask = (
                                 values_by_group.isna()

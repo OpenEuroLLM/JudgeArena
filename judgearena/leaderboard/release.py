@@ -9,22 +9,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
+import pandas as pd
+
 from judgearena.artifacts import filenames
 from judgearena.artifacts.evaluation import file_checksum as checksum
 from judgearena.artifacts.evaluation import verify_files
 from judgearena.artifacts.prepared import (
     import_recorded_panel,
-    read_answer_inputs,
     write_recorded_inputs,
 )
 from judgearena.artifacts.run import prepare_run_directory
 from judgearena.benchmarks.elo.references import read_reference_ratings
-from judgearena.benchmarks.meta_eval.runner import read_meta_inputs
 from judgearena.benchmarks.registry import resolve_benchmark
 
 if TYPE_CHECKING:
-    import pandas as pd
-
     from judgearena.config import RunConfig
     from judgearena.datasets.data import CompletionData
     from judgearena.leaderboard.settings import LeaderboardSettings
@@ -48,6 +46,20 @@ def load_manifest(path: str | Path) -> dict[str, Any]:
     if manifest["schema_version"] not in (2, 3):
         raise ValueError("Unsupported leaderboard schema version")
     verify_files(path, manifest["files"])
+    if "opponent_models" not in manifest:
+        # Older manifests included models that appear only in historical battles.
+        if manifest["input"] == "graph":
+            opponents = pd.read_parquet(
+                path / filenames.PANEL, columns=["opponent_model"]
+            )
+            manifest["opponent_models"] = opponents.opponent_model.unique().tolist()
+        elif manifest["input"] == "baseline":
+            opponents = pd.read_parquet(
+                path / filenames.MODEL_OUTPUTS, columns=["model"]
+            )
+            manifest["opponent_models"] = opponents.model.unique().tolist()
+        else:
+            manifest["opponent_models"] = []
     return manifest
 
 
@@ -153,12 +165,41 @@ def create_release(
 def release_inputs(
     release: str | Path,
     manifest: dict[str, Any],
-    ratings: pd.DataFrame,
+    ratings: pd.DataFrame | None = None,
     model_outputs: pd.DataFrame | None = None,
+    *,
+    cfg: RunConfig | None = None,
 ) -> tuple[CompletionData | None, dict[str, Any]]:
-    """Return frozen task data and runner options. Meta-evaluation carries its battles in the options."""
-    if manifest["input"] == "meta_eval":
-        return read_meta_inputs(release, manifest, model_outputs=model_outputs)
-    return read_answer_inputs(
-        release, manifest, model_outputs=model_outputs, ratings=ratings
+    """Restore data and keyword arguments for run_benchmark from a verified release.
+
+    Pass the submission config to select its stage. By default, use the saved
+    evaluation config. Older releases can reuse ratings returned by load_release.
+    """
+    if cfg is None and manifest["schema_version"] == 2:
+        # These releases predate runner dispatch and carry their scoring specs in the manifest.
+        if manifest["input"] == "meta_eval":
+            from judgearena.benchmarks.meta_eval.runner import read_meta_inputs
+
+            return read_meta_inputs(release, manifest, model_outputs=model_outputs)
+        from judgearena.artifacts.prepared import read_answer_inputs
+
+        return read_answer_inputs(
+            release, manifest, model_outputs=model_outputs, ratings=ratings
+        )
+    if cfg is None:
+        from judgearena.config import PreparationConfig, load_config
+
+        cfg = load_config(
+            Path(release) / filenames.EXECUTION_DIR / filenames.CONFIG,
+            settings_cls=PreparationConfig,
+        )
+    assert cfg.resolved_task is not None
+    adapter = resolve_benchmark(cfg.resolved_task).adapter
+    options = (
+        {"ratings": ratings}
+        if ratings is not None and manifest.get("rating_metrics")
+        else {}
+    )
+    return adapter.read_inputs(
+        release, manifest, cfg=cfg, model_outputs=model_outputs, **options
     )
