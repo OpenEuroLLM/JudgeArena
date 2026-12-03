@@ -42,6 +42,9 @@ def run_leaderboard_command(argv: list[str]) -> None:
     evaluate.add_argument("--leaderboard", type=Path, required=True)
     evaluate.add_argument("--config", "--config_path", type=Path)
     evaluate.add_argument("--output", type=Path, required=True)
+    evaluate.add_argument(
+        "--collection", type=Path, help="Add the scored result to this collection."
+    )
     evaluate.add_argument("--answers", type=Path)
     evaluate.add_argument("--store-root", type=Path)
     add = commands.add_parser("add", allow_abbrev=False)
@@ -101,13 +104,18 @@ def run_leaderboard_command(argv: list[str]) -> None:
         declaration = resolve_cli_config(
             overrides, config_path=args.config, allowed_sections={"model", "stage"}
         )
+        stage = declaration.get("stage", "evaluate")
+        if args.collection is not None and stage == "generate":
+            raise ValueError(
+                "--collection requires scoring. Omit it for --stage generate."
+            )
         configure_logging()
         result = evaluate_release(
             args.leaderboard,
             declaration.get("model", {}),
             args.output,
             answers=args.answers,
-            stage=declaration.get("stage", "evaluate"),
+            stage=stage,
             store_root=args.store_root,
         )
         print(
@@ -115,3 +123,5 @@ def run_leaderboard_command(argv: list[str]) -> None:
             if isinstance(result, pd.DataFrame)
             else result
         )
+        if args.collection is not None:
+            print(add_submission(args.leaderboard, args.output, args.collection))

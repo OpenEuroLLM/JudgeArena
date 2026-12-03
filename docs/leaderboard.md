@@ -29,7 +29,12 @@ Set `MODEL` to the candidate's provider and model ID. Repeat these commands for 
 ```sh
 result="results/arena-hard-v1/$MODEL"
 judgearena leaderboard evaluate --leaderboard "$release" \
-  --model.name "$MODEL" --model.temperature 0 --output "$result"
+  --model.name "$MODEL" --model.temperature 0 --output "$result" --collection "$collection"
+```
+
+Omit `--collection` to inspect the result first or when using `--stage generate`. To add a scored result later or retry a failed addition, run
+
+```sh
 judgearena leaderboard add --leaderboard "$release" \
   --submission "$result" --collection "$collection"
 ```

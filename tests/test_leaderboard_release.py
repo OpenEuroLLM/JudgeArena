@@ -486,7 +486,13 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
         "--output",
         str(replay),
     ]
+    entries = tmp_path / "auto-added"
+    command += ["--collection", str(entries)]
+    with pytest.raises(ValueError, match="--collection requires scoring"):
+        cli(command + ["--stage", "generate"])
+    assert not replay.exists()
     cli(command + ["--model.temperature", "0.8"])
+    assert set(submission_table(release, entries).model) == {"candidate"}
     assert metrics(replay) == metrics(output)
     for flag, error in (
         ("--model.baseline", "Extra inputs are not permitted"),
