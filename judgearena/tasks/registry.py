@@ -125,6 +125,12 @@ def _merge_mapping(
     parent: dict[str, Any], child: dict[str, Any], path: tuple = ()
 ) -> dict[str, Any]:
     """Apply the documented recursive-map/replace-list/null-delete merge."""
+    if (
+        path == ("protocol", "judge")
+        and child
+        and ("checker" in parent or "checker" in child)
+    ):
+        return deepcopy(child)
     is_prompt = path[-1:] == ("prompt",) or path[-2:-1] == ("category_prompts",)
     if is_prompt and (
         any(key in child for key in ("file", "preset"))
@@ -395,10 +401,10 @@ def _validate_adapter_ids(resolved: ResolvedTaskSpec, adapters: AdapterCatalog) 
                 f"{request.metric!r}: {exc}"
             ) from exc
     judge = spec.protocol.judge
-    if judge.prompt is not None:
+    if getattr(judge, "prompt", None) is not None:
         if judge.prompt.preset is not None:
             references["prompt"] = (judge.prompt.preset, adapters.prompts)
-    elif judge.default_prompt_preset is not None:
+    elif getattr(judge, "default_prompt_preset", None) is not None:
         references["prompt"] = (judge.default_prompt_preset, adapters.prompts)
     for kind, (adapter_id, available) in references.items():
         if adapter_id not in available:

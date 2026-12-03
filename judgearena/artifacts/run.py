@@ -91,7 +91,7 @@ def prepare_run_directory(
     copied_components = {}
     for index, (owner, key) in enumerate(references):
         reference = python_reference(owner.get(key))
-        if reference is None and key != "parser":
+        if reference is None and key in {"adapter", "metric"}:
             resolve = dataset_adapter_type if key == "adapter" else _metric_type
             try:
                 reference = python_reference(

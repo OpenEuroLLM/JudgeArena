@@ -120,6 +120,12 @@ class PairwiseProtocol(StrictFrozenModel):
     scoring: ScoringSpec
 
 
+class CheckerSpec(StrictFrozenModel):
+    """A task-local Python judge for prepared single-answer samples."""
+
+    checker: str = Field(min_length=1)
+
+
 class SingleAnswerProtocol(StrictFrozenModel):
     """Annotate each answer independently; metrics consume the parsed evidence."""
 
@@ -127,5 +133,5 @@ class SingleAnswerProtocol(StrictFrozenModel):
     limit_by: str | None = Field(default=None, min_length=1)
     generation: SingleTurnGeneration | MultiTurnGeneration
     baseline: NoBaseline = NoBaseline(strategy="none")
-    judge: JudgeSpec
+    judge: JudgeSpec | CheckerSpec
     scoring: ScoringSpec = ScoringSpec()

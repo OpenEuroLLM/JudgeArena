@@ -807,3 +807,38 @@ def test_missing_reference_pref_does_not_start_inference(arena, tmp_path, monkey
         evaluate_release(board, cfg.model, tmp_path / "submission")
     with pytest.raises(ValueError, match="pref"):
         run_benchmark(cfg, data=data, output_dir=tmp_path / "direct")
+
+
+def test_task_checker_replays_without_model_judge(tmp_path, monkeypatch):
+    from judgearena.datasets.data import CompletionData
+
+    check = tmp_path / "checks.py"
+    check.write_text("""from judgearena.prompts.parsing import ParsedScore
+def grade(rows):
+    return rows.completion.eq(rows.expected).map(lambda ok: ParsedScore(float(ok)))
+""")
+    protocol = dict(
+        runner="single_answer",
+        generation={"mode": "single_turn_chat"},
+        judge={"checker": f"{check}:grade"},
+        scoring={"metrics": [{"metric": "mean_score"}]},
+    )
+    cfg = RunConfig(
+        task="arena-hard-v0.1",
+        protocol=protocol,
+        model={"name": "Dummy/yes"},
+        run={"store_root": str(tmp_path / "cache")},
+    )
+    data = CompletionData(
+        pd.DataFrame({"instruction": ["Q1", "Q2"], "expected": ["yes", "no"]})
+    )
+    direct, release, replay = [
+        tmp_path / name for name in ("direct", "release", "replay")
+    ]
+    run_benchmark(cfg, data=data, output_dir=direct)
+    prepare_release(cfg, LeaderboardSettings(version="test"), release, data=data)
+    check.unlink()
+    monkeypatch.setattr(PreparedModel, "materialize", no_inference)
+    evaluate_release(release, cfg.model, replay)
+    assert metrics(replay) == metrics(direct)
+    assert metrics(replay)["mean_score"]["score"] == 0.5

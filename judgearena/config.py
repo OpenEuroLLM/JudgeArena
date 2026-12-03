@@ -94,6 +94,8 @@ def _merge_overrides(defaults: dict, overrides: dict, path: tuple = ()) -> dict:
             if overrides.get(field) is not None and opposite not in overrides:
                 merged.pop(opposite, None)
     if path == ("protocol", "judge"):
+        if overrides and ("checker" in overrides or "checker" in defaults):
+            return overrides.copy()
         if (
             overrides.get("default_prompt_preset") is not None
             and "prompt" not in overrides
@@ -667,7 +669,7 @@ class RunConfig(BaseSettings):
             ("max_out_tokens", "max_tokens"),
             ("top_logprobs", "top_logprobs"),
         ):
-            default = getattr(task_judge, f"default_{field}")
+            default = getattr(task_judge, f"default_{field}", None)
             if default is None or field in judge_values:
                 continue
             judge_values[field] = judge_engine_kwargs.get(engine_key, default)
@@ -675,7 +677,12 @@ class RunConfig(BaseSettings):
         self.judge.model_fields_set.intersection_update(judge_fields)
 
         is_meta_eval = isinstance(protocol, MetaEvalProtocol)
-        if self.stage == "evaluate" and self.judge.model is None:
+        checker = getattr(task_judge, "checker", None)
+        if checker and self.judge != JudgeArgs():
+            raise ValueError(
+                "A Python checker cannot be combined with model judge settings."
+            )
+        if self.stage == "evaluate" and not checker and self.judge.model is None:
             if self._require_submission or not is_meta_eval:
                 raise ValueError("judge.model is required for evaluation.")
         if self.meta_eval is not None and not is_meta_eval:
@@ -747,6 +754,11 @@ class RunConfig(BaseSettings):
             judge_engine_kwargs_override=self.judge.engine_kwargs,
         )
 
+    @property
+    def judge_name(self) -> str | None:
+        checker = getattr(self.resolved_task.spec.protocol.judge, "checker", None)
+        return Path(checker).name if checker else self.judge.model
+
     def judge_model_kwargs(self) -> dict[str, object]:
         """Effective judge settings for prompt validation and model construction."""
         return self.judge.model_kwargs(
@@ -758,6 +770,8 @@ class RunConfig(BaseSettings):
 
     def frozen_judge(self) -> JudgeArgs:
         """Bind inherited judge settings before substituting a different candidate."""
+        if self.judge.model is None:
+            return self.judge
         return self.judge.model_copy(
             update={
                 "inherit_model_settings": False,
