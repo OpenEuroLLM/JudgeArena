@@ -5,10 +5,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
 
-from judgearena.battles import hard_preferences, has_support
+from judgearena.battles import has_support
 
 
 def resample_clusters(clusters, n, rng):
@@ -64,6 +66,29 @@ def fit_bradley_terry(
     if baseline_model is not None and baseline_model in models.index:
         ratings += baseline_rating - ratings[models[baseline_model]]
     return dict(pd.Series(ratings, index=models.index))
+
+
+def fit_reference_ratings(
+    battles: pd.DataFrame,
+    *,
+    baseline_model: str | None,
+    pref_col: str = "reference_pref",
+) -> dict[str, float]:
+    """Fit the reference scale from the selected hard or soft preferences."""
+    labeled = battles.dropna(subset=[pref_col])
+    if labeled.empty or len(_largest_component(labeled, pref_col)) != len(labeled):
+        raise ValueError(
+            "Reference win graph is disconnected. A finite scale requires a strongly "
+            "connected graph, with a directed path of wins between every pair of models."
+        )
+    if baseline_model is not None and not (
+        labeled.model_a.eq(baseline_model).any()
+        or labeled.model_b.eq(baseline_model).any()
+    ):
+        raise ValueError(
+            f"Reference battles lack the configured rating anchor {baseline_model!r}."
+        )
+    return fit_bradley_terry(labeled, pref_col=pref_col, baseline_model=baseline_model)
 
 
 def fit_frozen_rating(
@@ -145,12 +170,82 @@ def fit_frozen_rating(
     }
 
 
-def arena_anchor_battles(
-    df_arena_all: pd.DataFrame, *, min_battles: int = 500
+def _largest_component(frame: pd.DataFrame, pref_col: str | None) -> pd.DataFrame:
+    """Keep comparisons among the largest strongly connected set of models."""
+    names = sorted(set(frame.model_a) | set(frame.model_b))
+    lookup = {name: i for i, name in enumerate(names)}
+    a, b = frame.model_a.map(lookup), frame.model_b.map(lookup)
+    if pref_col is None:
+        src, dst = a, b
+    else:
+        y = frame[pref_col]
+        src = np.r_[a[y < 1], b[y > 0]]
+        dst = np.r_[b[y < 1], a[y > 0]]
+    graph = coo_matrix(
+        (np.ones(len(src)), (src, dst)), shape=(len(names), len(names))
+    ).tocsr()
+    _, labels = connected_components(
+        graph, directed=pref_col is not None, connection="strong"
+    )
+    largest = np.bincount(labels).argmax()
+    keep = {name for name, label in zip(names, labels, strict=True) if label == largest}
+    return frame.loc[frame.model_a.isin(keep) & frame.model_b.isin(keep)]
+
+
+def reference_pool(
+    frame: pd.DataFrame, minimum: int, *, pref_col: str | None = "reference_pref"
 ) -> pd.DataFrame:
-    """Build scoring anchors from selected reference comparisons."""
-    frame = df_arena_all.loc[:, ["model_a", "model_b", "reference_pref"]].copy()
-    frame["pref"] = frame["reference_pref"]
-    frame = frame[has_support(frame, min_battles)]
-    frame["pref_hard"] = hard_preferences(frame["pref"])
-    return frame
+    """Return rows of the supported, strongly connected model_a/model_b graph.
+
+    pref_col sets win directions, or None checks undirected topology.
+    Repeatedly drop models below minimum
+    comparisons and keep the largest strongly connected component.
+    """
+    while not frame.empty:
+        before = len(frame)
+        frame = frame.loc[has_support(frame, minimum)]
+        if not frame.empty:
+            frame = _largest_component(frame, pref_col)
+        if len(frame) == before:
+            return frame.copy()
+    raise ValueError("No supported connected reference graph remains")
+
+
+def reference_intervals(
+    scoring: pd.DataFrame,
+    *,
+    baseline: str | None,
+    bootstraps: int,
+    seed: int,
+    group_col: str,
+    pref_col: str = "reference_pref",
+) -> pd.DataFrame:
+    """Return one row per valid bootstrap fit and one rating column per model.
+
+    Resample whole groups from group_col using model_a, model_b and pref_col.
+    At least 90% of draws must retain a connected graph spanning every model.
+    """
+    models = set(scoring.model_a) | set(scoring.model_b)
+    clusters = list(scoring.groupby(group_col, sort=True).indices.values())
+    scoring = scoring.loc[:, ["model_a", "model_b", pref_col]]
+    rng = np.random.default_rng(seed)
+    samples = []
+    for positions in resample_clusters(clusters, bootstraps, rng):
+        sample = scoring.iloc[positions]
+        try:
+            connected = reference_pool(sample, 1, pref_col=pref_col)
+        except ValueError:
+            continue
+        if (
+            len(connected) != len(sample)
+            or (set(sample.model_a) | set(sample.model_b)) != models
+        ):
+            continue
+        samples.append(
+            fit_bradley_terry(sample, pref_col=pref_col, baseline_model=baseline)
+        )
+    if len(samples) < bootstraps * 0.9:
+        raise ValueError(
+            "Too many disconnected reference bootstrap replicates; increase graph support"
+        )
+    return pd.DataFrame(samples)

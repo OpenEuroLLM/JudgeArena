@@ -9,6 +9,7 @@ completions and judge transcripts stay in the cache for now.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -70,6 +71,46 @@ def hard_preferences(values: pd.Series) -> pd.Series:
     return pd.Series(np.sign(prefs - 0.5) / 2 + 0.5, index=prefs.index)
 
 
+def comparison_components(
+    df: pd.DataFrame, models: Iterable[str] | None = None
+) -> list[frozenset[str]]:
+    """Return connected components of the model comparison graph."""
+    model_set = set(models or ())
+    model_set.update(df["model_a"].dropna().astype(str))
+    model_set.update(df["model_b"].dropna().astype(str))
+    adjacency = {model: set() for model in model_set}
+    for model_a, model_b in df[["model_a", "model_b"]].itertuples(
+        index=False, name=None
+    ):
+        model_a, model_b = str(model_a), str(model_b)
+        adjacency[model_a].add(model_b)
+        adjacency[model_b].add(model_a)
+
+    components: list[frozenset[str]] = []
+    unseen = set(adjacency)
+    while unseen:
+        start = min(unseen)
+        stack = [start]
+        component = set()
+        while stack:
+            model = stack.pop()
+            if model in component:
+                continue
+            component.add(model)
+            stack.extend(adjacency[model] - component)
+        unseen -= component
+        components.append(frozenset(component))
+    return components
+
+
+def require_connected_pool(df: pd.DataFrame, models: Iterable[str] = ()) -> None:
+    """Reject comparison pools whose Bradley-Terry offsets are unidentified."""
+    components = comparison_components(df, models)
+    if len(components) != 1:
+        rendered = [sorted(component) for component in components]
+        raise ValueError(f"Comparison graph is disconnected: {rendered}.")
+
+
 def has_support(battles: pd.DataFrame, minimum: int) -> pd.Series:
     """Mark rows whose two models each appear in at least ``minimum`` rows."""
     counts = pd.concat([battles["model_a"], battles["model_b"]]).value_counts()
@@ -129,12 +170,12 @@ def pairwise_aliases(
     return aliases
 
 
-def focal_battles(battles: pd.DataFrame) -> pd.DataFrame:
+def focal_battles(battles: pd.DataFrame, *, pref_col: str = "pref") -> pd.DataFrame:
     """Normalize rows carrying an evaluation model to the focal/opponent view."""
     if "evaluation_model" not in battles:
         return battles
     frame = battles.loc[battles["evaluation_model"].notna()].copy()
-    required = {"model_a", "model_b", "pref"}
+    required = {"model_a", "model_b", pref_col}
     missing = sorted(required - set(frame.columns))
     if missing:
         raise ValueError(f"Evaluation battles are missing columns: {missing}.")
@@ -145,7 +186,7 @@ def focal_battles(battles: pd.DataFrame) -> pd.DataFrame:
             "Each evaluation battle must contain its evaluation model exactly once."
         )
     frame = frame.assign(**pairwise_aliases(frame, model_is_a=focal_is_a))
-    frame["pref"] = frame["pref"].where(focal_is_a, 1 - frame["pref"])
+    frame[pref_col] = frame[pref_col].where(focal_is_a, 1 - frame[pref_col])
     return frame
 
 
@@ -232,7 +273,7 @@ class RatingEntry:
     ci_low: float
     ci_high: float
     n_battles: int
-    source: str  # "evaluated" (model under test) | "human"
+    source: str  # "evaluated" (model under test) | "reference"
 
 
 def summarize_bootstrap(
@@ -255,7 +296,7 @@ def summarize_bootstrap(
                 ci_low=float(lo),
                 ci_high=float(hi),
                 n_battles=int(battle_counts.get(m, 0)),
-                source="evaluated" if m == model_under_test else "human",
+                source="evaluated" if m == model_under_test else "reference",
             )
         )
     entries.sort(key=lambda e: -e.rating)

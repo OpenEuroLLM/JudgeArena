@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import yaml
 
+from judgearena.artifacts import filenames
 from judgearena.artifacts.metadata import to_jsonable, write_run_metadata
 from judgearena.log import attach_file_handler, get_logger, make_run_log_path
 from judgearena.prompts.spec import (
@@ -79,6 +80,8 @@ def prepare_run_directory(
             run_handlers.append(handler)
 
     saved = cfg.model_dump(mode="json")
+    if cfg.answers is not None:
+        saved["answers"] = filenames.ANSWERS
     serialize_run_prompts(cfg, saved)
     from judgearena.benchmarks.scoring import _metric_type
     from judgearena.datasets.registry import dataset_adapter_type
@@ -120,7 +123,7 @@ def prepare_run_directory(
 
     resolved = saved["resolved_task"]
     resolved["provenance"]["resolved_sha256"] = _canonical_sha256(resolved["spec"])
-    (output_dir / "config.yaml").write_text(
+    (output_dir / filenames.CONFIG).write_text(
         yaml.safe_dump(saved, sort_keys=False), encoding="utf-8"
     )
     return output_dir

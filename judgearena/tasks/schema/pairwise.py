@@ -76,6 +76,9 @@ class JudgeSpec(StrictFrozenModel):
 
 
 class PairwiseJudgeSpec(JudgeSpec):
+    annotate_references: bool = False
+    """Judge recorded reference comparisons in addition to candidate comparisons."""
+
     preference_temperature: float | None = Field(default=None, allow_inf_nan=False)
     """Optional PairScore outcome conversion; unset retains the parser's temperature."""
 
@@ -94,6 +97,15 @@ class PairwiseJudgeSpec(JudgeSpec):
     )
     """Select conversation prefixes; None judges each prepared example intact."""
     default_swap_mode: SwapMode = "fixed"
+
+    @model_validator(mode="after")
+    def _require_individual_reference_outcomes(self):
+        if self.annotate_references and self.minimum_score_by:
+            raise ValueError(
+                "Reference annotation requires individual battle outcomes; "
+                "minimum_score_by groups multiple battles."
+            )
+        return self
 
 
 class PairwiseProtocol(StrictFrozenModel):

@@ -11,10 +11,7 @@ import judgearena.benchmarks.evaluation as pairwise_runner
 import judgearena.benchmarks.pairwise.calibration as elo_calibration
 import judgearena.benchmarks.pairwise.comparisons as preparation
 import judgearena.models as models
-from judgearena.benchmarks.elo.rating import (
-    arena_anchor_battles,
-    fit_bradley_terry,
-)
+from judgearena.benchmarks.elo.rating import fit_bradley_terry
 from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.cache.sqlite import JudgementCache
@@ -162,7 +159,7 @@ def test_bradley_terry_metric_reports_anchor_and_bootstrap_results():
             "model_b": ["anchor-b", "anchor-a", "anchor-a", "candidate"],
             "pref": [0.0, 1.0, 0.2, 0.8],
             "pref_hard": [0.0, 1.0, 0.0, 1.0],
-            "reference_pref": [0.0, 1.0, None, None],
+            "reference_pref": [0.0, 0.5, None, None],
             "evaluation_model": [None, None, "candidate", "candidate"],
         },
         index=[0, 1, 0, 1],
@@ -416,30 +413,6 @@ def test_run_elo_keeps_battles_with_repeated_question_ids(tmp_path, synthetic_ar
     )
     battles = pd.read_parquet(next(tmp_path.rglob("outcomes.parquet")))
     assert battles["question_id"].tolist() == ["q0", "q0", "q2"] * 2
-
-
-def test_arena_anchor_battles_filters_and_preserves_index():
-    # Anchors are rebuilt on recompute, so this primitive must drop under-
-    # represented models (< 500 battles), retain reference labels, and preserve the
-    # arena row labels (calibration looks up conversations via df_arena_all.loc[i]).
-    n = 500
-    df_all = pd.DataFrame(
-        {
-            "model_a": ["x"] * n + ["rare"],
-            "model_b": ["y"] * n + ["x"],
-            "reference_pref": [0.0, 1.0] * (n // 2) + [0.0],
-            "source": "human",
-            "conversation_a": [["q"]] * (n + 1),  # extra column must be ignored
-        },
-        index=range(1000, 1000 + n + 1),
-    )
-    out = arena_anchor_battles(df_all)
-
-    # x, y have >= 500 battles -> kept; 'rare' (1 battle) -> its row dropped
-    assert set(out["model_a"]) | set(out["model_b"]) == {"x", "y"}
-    assert list(out.index) == list(range(1000, 1000 + n))  # labels preserved, rare gone
-    assert out["reference_pref"].equals(out["pref"])
-    assert out.loc[1000, "pref"] == 0.0 and out.loc[1001, "pref"] == 1.0
 
 
 @pytest.mark.parametrize(
@@ -874,7 +847,11 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
     assert "winner" not in pd.read_parquet(first.parent / "annotations.parquet")
     metric = {
         "metric": "bradley_terry",
-        "parameters": {"soft": False, "fit_mode": "frozen"},
+        "parameters": {
+            "soft": False,
+            "fit_mode": "frozen",
+            "pooled_reference_breakdowns": ["judge"],
+        },
         "breakdown_by": ["lang", "judge"],
     }
     saved = build_run_config(
@@ -954,3 +931,35 @@ def test_supplied_panel_reuses_one_answer_for_two_fixed_opponents(
         outcomes,
         pd.read_parquet(tmp_path / "replay" / replay["artifacts"]["metric_data"]),
     )
+
+
+def test_reference_annotation_keeps_physical_battles_across_turns_and_orders(tmp_path):
+    from judgearena.benchmarks.pairwise.judging import prepare_recorded_references
+
+    cfg = _default_args(result_folder=str(tmp_path), swap_mode="both")
+    values = cfg.model_dump(exclude={"resolved_task"})
+    values["protocol"]["judge"].update(annotate_references=True, turns=[2])
+    cfg = RunConfig(**values)
+    battles = normalize_battles(_arena_df(2), "ComparIA").battles.copy()
+    battles.index = [17, 3]
+    for slot in ("a", "b"):
+        key = f"messages_{slot}"
+        battles[key] = [
+            _make_conversation(prompt, answer)
+            for prompt, answer in zip(
+                battles.instruction, battles[f"completion_{slot}"], strict=True
+            )
+        ]
+        battles.at[3, key] = battles.at[3, key] + _make_conversation(
+            "One more question", f"Another answer {slot}"
+        )
+    battles["reference_pref"] = [0.75, 1.0]
+    references, annotations, outcomes = prepare_recorded_references(cfg, battles)
+    pd.testing.assert_frame_equal(references[battles.columns], battles)
+    assert pd.isna(references.at[17, "pref"])
+    assert set(annotations.orientation) == {"direct", "reversed"}
+    assert annotations.battle_id.tolist() == [battles.at[3, "battle_id"]] * 2
+    assert annotations.pref.min() < 0.5 < annotations.pref.max()
+    assert references.at[3, "pref"] == pytest.approx(0.5)
+    assert outcomes.pref.tolist() == pytest.approx(annotations.pref.tolist())
+    assert outcomes.reference_pref.tolist() == [1.0, 1.0]

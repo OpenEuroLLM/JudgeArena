@@ -40,4 +40,4 @@ def test_summarize_bootstrap_sorts_and_bounds():
     assert [r.model for r in ratings] == ["b", "a"]  # sorted high-to-low
     a = next(r for r in ratings if r.model == "a")
     assert a.source == "evaluated" and a.ci_low <= a.rating <= a.ci_high
-    assert next(r for r in ratings if r.model == "b").source == "human"
+    assert next(r for r in ratings if r.model == "b").source == "reference"

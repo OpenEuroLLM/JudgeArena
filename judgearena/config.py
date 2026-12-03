@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, overload
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -33,13 +34,17 @@ from judgearena.tasks.schema import (
     DatasetSpec,
     MetaEvalProtocol,
     OfficialOutputsBaseline,
+    PairwiseJudgeSpec,
     ProtocolSpec,
     ResolvedTaskSpec,
     SingleAnswerProtocol,
     TaskProvenance,
     TaskSpec,
 )
+from judgearena.tasks.schema.pairwise import JudgeSpec
 from judgearena.utils.extensions import resolve_component_paths
+
+RunStage = Literal["evaluate", "generate"]
 
 logger = get_logger(__name__)
 
@@ -284,7 +289,7 @@ class JudgeArgs(BaseModel):
         protected_namespaces=(), use_attribute_docstrings=True, extra="forbid"
     )
 
-    model: str
+    model: str | None = None
     """LLM used as the judge, in ``{backend}/{model path}`` format (e.g.
     ``OpenRouter/deepseek/deepseek-chat-v3.1``)."""
 
@@ -489,7 +494,13 @@ class RunConfig(BaseSettings):
     model: ModelArgs = Field(default_factory=ModelArgs)
     """Model(s) under evaluation and their generation settings."""
 
-    judge: JudgeArgs
+    stage: RunStage = "evaluate"
+    """Generate answers only, or run the complete evaluation."""
+
+    answers: Path | None = None
+    """Saved candidate answers to use instead of generating them."""
+
+    judge: JudgeArgs = Field(default_factory=JudgeArgs)
     """The judge model and scoring behaviour."""
 
     generation: GenerationArgs = Field(default_factory=GenerationArgs)
@@ -638,7 +649,7 @@ class RunConfig(BaseSettings):
             judge_values["swap_mode"] = getattr(
                 task_judge, "default_swap_mode", "fixed"
             )
-        judge_engine_kwargs = self.judge_engine_kwargs()
+        judge_engine_kwargs = self.judge_engine_kwargs() if self.judge.model else {}
         for field, engine_key in (
             ("temperature", "temperature"),
             ("max_out_tokens", "max_tokens"),
@@ -652,10 +663,20 @@ class RunConfig(BaseSettings):
         self.judge.model_fields_set.intersection_update(judge_fields)
 
         is_meta_eval = isinstance(protocol, MetaEvalProtocol)
+        if self.stage == "evaluate" and self.judge.model is None:
+            raise ValueError("judge.model is required for evaluation.")
         if self.meta_eval is not None and not is_meta_eval:
             raise ValueError(
                 "meta_eval config is only valid for meta-evaluation tasks."
             )
+        if self.stage == "generate":
+            if is_meta_eval:
+                raise ValueError(
+                    "Generation is not supported for meta-evaluation tasks."
+                )
+            if self.model.name is None:
+                raise ValueError("model.name is required.")
+            return self
         if is_meta_eval:
             if self.run.sampling != SamplingArgs():
                 raise ValueError(
@@ -720,9 +741,22 @@ class RunConfig(BaseSettings):
         )
 
     @property
-    def preference_settings(self):
-        """Judge-owned preference conversion settings."""
-        return self.resolved_task.spec.protocol.judge
+    def resolved_protocol(self) -> ProtocolSpec:
+        """Return the task protocol after applying this run's overrides."""
+        assert self.resolved_task is not None
+        return self.resolved_task.spec.protocol
+
+    @property
+    def preference_settings(self) -> JudgeSpec:
+        """Return the task's judge settings, including preference conversion for pairwise tasks."""
+        return self.resolved_protocol.judge
+
+    @property
+    def preference_temperature(self) -> float | None:
+        """Return the pairwise judge's configured score-to-preference temperature."""
+        judge = self.preference_settings
+        assert isinstance(judge, PairwiseJudgeSpec)
+        return judge.preference_temperature
 
     def for_task(self, task: ResolvedTaskSpec | None) -> RunConfig:
         """Apply task defaults, retaining explicit settings (all saved settings on reload)."""
@@ -760,9 +794,13 @@ class RunConfig(BaseSettings):
 
 
 def resolve_cli_config(
-    argv, *, config_path=None, settings_cls=RunConfig, allowed_sections=None
-):
-    """Resolve task/config/CLI values before command-specific model validation."""
+    argv: list[str],
+    *,
+    config_path: str | Path | None = None,
+    settings_cls: type[RunConfig] = RunConfig,
+    allowed_sections: Collection[str] | None = None,
+) -> dict[str, Any]:
+    """Merge task defaults, YAML and CLI overrides into the mapping a command validates."""
     overrides = CliSettingsSource(settings_cls, cli_parse_args=argv)()
     values = (
         _read_config(config_path, task_override=overrides.get("task"))
@@ -818,6 +856,8 @@ def _read_config(path: str | Path, *, task_override: str | None = None) -> dict:
     hash_matches = isinstance(resolved, dict) and resolved.get("provenance", {}).get(
         "resolved_sha256"
     ) == _canonical_sha256(resolved.get("spec", {}))
+    if data.get("answers") is not None:
+        data["answers"] = str((Path(path).resolve().parent / data["answers"]).resolve())
     resolve_component_paths(data, Path(path).resolve().parent)
     data = RunConfig._merge_task_overrides(data)
     for prompt in config_prompts(data):
@@ -832,9 +872,19 @@ def _read_config(path: str | Path, *, task_override: str | None = None) -> dict:
     return data
 
 
-def load_config(path: str | Path) -> RunConfig:
+@overload
+def load_config(path: str | Path) -> RunConfig: ...
+
+
+@overload
+def load_config[C: RunConfig](path: str | Path, *, settings_cls: type[C]) -> C: ...
+
+
+def load_config(
+    path: str | Path, *, settings_cls: type[RunConfig] = RunConfig
+) -> RunConfig:
     """Load YAML; relative component and prompt paths start beside the YAML file."""
-    return RunConfig(**_read_config(path))
+    return settings_cls(**_read_config(path))
 
 
 def dump_config(cfg: RunConfig, path: str | Path) -> None:
