@@ -303,7 +303,7 @@ def run_evaluation(
         reference_battles, reference_annotations, reference_outcomes = (
             prepare_recorded_references(cfg, battles, model=judge_chat_model)
         )
-    reference_scores = (
+    reference_rows = (
         scoring_reference_rows(reference_battles)
         if battles is not None and reference_battles is not None
         else None
@@ -337,7 +337,7 @@ def run_evaluation(
         scores=metric_results,
         judgment_metadata=judgment_metadata,
         preferences=None if independent else outcomes["pref"].rename(None),
-        reference_battles=reference_scores,
+        reference_battles=reference_rows,
         reference_annotations=reference_annotations,
         reference_outcomes=reference_outcomes,
     )
