@@ -17,10 +17,10 @@ from judgearena.benchmarks.elo.references import (
 from judgearena.benchmarks.elo.scoring import (
     frozen_metric_inputs,
 )
+from judgearena.benchmarks.inputs import SelectedInputs, select_inputs
 from judgearena.benchmarks.pairwise.calibration import freeze_preference_temperature
 from judgearena.benchmarks.pairwise.graph import (
     opponent_panel,
-    recorded_battles,
     validate_graph_task,
 )
 from judgearena.benchmarks.pairwise.judging import (
@@ -28,10 +28,9 @@ from judgearena.benchmarks.pairwise.judging import (
 )
 from judgearena.datasets.data import (
     CompletionData,
-    PreferenceData,
     restore_nested_columns,
 )
-from judgearena.tasks.schema import MetricSpec, RecordedOpponents
+from judgearena.tasks.schema import MetricSpec
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
@@ -50,6 +49,7 @@ def write_reference_inputs(cfg: RunConfig, battles: pd.DataFrame, output: Path) 
 def write_completion_inputs(
     cfg: RunConfig,
     data: CompletionData,
+    selected: SelectedInputs,
     stage: Path,
 ) -> tuple[RunConfig, dict[str, object]]:
     """Freeze selected instructions and, for pairwise runs, baseline answers."""
@@ -57,13 +57,12 @@ def write_completion_inputs(
     from judgearena.benchmarks.pairwise.comparisons import (
         preload_model_outputs,
         prepare_baseline_answers,
-        prepare_completion_inputs,
     )
 
-    instructions, plan = prepare_completion_inputs(cfg, data.instructions)
+    instructions, plan = selected.instructions, selected.baseline_plan
     models = plan.unique_models if plan is not None else []
-    if cfg.resolved_protocol.runner == "pairwise" and isinstance(data, PreferenceData):
-        battles = recorded_battles(data)
+    if selected.history is not None:
+        battles = selected.history
         cfg = freeze_preference_temperature(cfg, battles)
         write_reference_inputs(cfg, battles, stage)
     elif (
@@ -99,36 +98,24 @@ def prepare_answer_inputs(
     max_reference_comparisons: int | None = None,
 ) -> tuple[RunConfig, dict[str, object]]:
     """Save the task's selected prompts and opponents. Return its config and manifest fields."""
-    from judgearena.benchmarks.pairwise.graph import prepare_reference_panel
-    from judgearena.datasets import load_task_data, resolve_dataset_filters
+    from judgearena.datasets import load_task_data
 
-    protocol = cfg.resolved_protocol
-    recorded = cfg.model.baseline is None and isinstance(
-        protocol.baseline, RecordedOpponents
-    )
-    if max_reference_comparisons is not None and not recorded:
-        raise ValueError(
-            "max_reference_comparisons requires task-provided recorded battles"
-        )
     if data is None:
         data = load_task_data(cfg.resolved_task)
-    data = data.select(resolve_dataset_filters(cfg.resolved_task, cfg.run.filters))
-    if not recorded:
-        return write_completion_inputs(cfg, data, output)
     rng = np.random.default_rng(cfg.run.seed)
-    battles, panel = prepare_reference_panel(
-        cfg,
-        data,
-        max_reference_comparisons=max_reference_comparisons,
-        rng=rng,
+    data, selected = select_inputs(
+        cfg, data, rng, max_reference_comparisons=max_reference_comparisons
     )
-    instructions = data.instructions.loc[panel.instruction_index.unique()]
+    if selected.recorded_panel is None:
+        return write_completion_inputs(cfg, data, selected, output)
+
+    assert selected.history is not None
     return write_recorded_inputs(
         cfg,
-        battles,
-        panel,
+        selected.history,
+        selected.recorded_panel,
         output,
-        instructions=instructions,
+        instructions=selected.instructions,
         calibration_rng=rng,
     )
 
@@ -245,7 +232,8 @@ def read_answer_inputs(
     release = Path(release)
     if model_outputs is not None:
         model_outputs = restore_nested_columns(model_outputs)
-    options: dict[str, Any] = {}
+    plan = None
+    panel = None
     if manifest.get("input") in {"independent", "baseline"}:
         instructions = restore_nested_columns(
             pd.read_parquet(release / filenames.INSTRUCTIONS)
@@ -259,34 +247,43 @@ def read_answer_inputs(
                 ignore_index=True,
             )
             assignments = baselines.set_index("instruction_index")["model"]
-            options["baseline_plan"] = BaselinePlan.per_row(assignments)
+            plan = BaselinePlan.per_row(assignments)
     else:
         rows = restore_nested_columns(pd.read_parquet(release / filenames.PANEL))
         if filenames.INSTRUCTIONS in manifest["files"]:
             instructions = restore_nested_columns(
                 pd.read_parquet(release / filenames.INSTRUCTIONS)
             )
-            panel = opponent_panel(rows.reset_index(drop=True))
+            panel = rows.reset_index(drop=True)
         else:
             # Previously saved and manually curated panels identify prompts by battle ID.
-            rows = rows.set_index("battle_id", drop=False)
-            panel = opponent_panel(rows).drop(columns="reference_pref", errors="ignore")
+            panel = rows.set_index("battle_id", drop=False).drop(
+                columns="reference_pref", errors="ignore"
+            )
             panel["instruction_id"] = panel.index
-            instructions = panel.drop(columns=panel.filter(regex="_b$").columns)
+            context = opponent_panel(panel)
+            instructions = context.drop(columns=context.filter(regex="_b$").columns)
             panel["instruction_index"] = panel.index
-        options = {
-            "opponent_panel": panel,
-            "sampling_metadata": {"sampling_mode": "fixed"},
-        }
-    # Filters may refer to original battle columns absent from the saved instructions.
-    options["inputs_selected"] = True
-    if cfg is None or cfg.stage != "generate":
-        if manifest["schema_version"] >= 3:
-            if filenames.REFERENCE_BATTLES in manifest["files"]:
-                options["prepared_references"] = restore_nested_columns(
-                    pd.read_parquet(release / filenames.REFERENCE_BATTLES)
-                )
-            return CompletionData(instructions, model_outputs), options
+
+    evaluate = cfg is None or cfg.stage != "generate"
+    history = None
+    if (
+        evaluate
+        and manifest["schema_version"] >= 3
+        and filenames.REFERENCE_BATTLES in manifest["files"]
+    ):
+        history = restore_nested_columns(
+            pd.read_parquet(release / filenames.REFERENCE_BATTLES)
+        )
+    prepared = SelectedInputs(
+        instructions,
+        baseline_plan=plan,
+        recorded_panel=panel,
+        history=history,
+        sampling_metadata={"sampling_mode": "fixed"} if panel is not None else None,
+    )
+    options: dict[str, Any] = {"prepared": prepared}
+    if evaluate and manifest["schema_version"] == 2:
         methods = manifest.get("rating_metrics", [])
         requests = (
             cfg.resolved_protocol.scoring.metrics
@@ -307,7 +304,7 @@ def read_answer_inputs(
         if filenames.SCORING_REFERENCES in manifest["files"]:
             references = read_metric_data(release / filenames.SCORING_REFERENCES)
             shared: dict[str, object] = {"reference_battles": references}
-            if "baseline_plan" not in options:
+            if plan is None:
                 shared["references"] = sorted(
                     set(references.model_a) | set(references.model_b)
                 )

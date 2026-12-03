@@ -40,13 +40,11 @@ def prepare_candidate_comparisons(
     panel: pd.DataFrame,
     answers: pd.DataFrame,
     *,
-    rng: np.random.Generator | None,
     turns: Literal["all", "last"] | tuple[int, ...] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series | None]:
     """Pair answers indexed by instruction ID with the panel's slot-B opponents.
 
-    Use the saved candidate_slot when present, otherwise draw sides with rng
-    or keep the candidate in slot A. Turn expansion also returns routing IDs.
+    Use the saved candidate_slot when present, otherwise keep the candidate in slot A. Turn expansion also returns routing IDs.
     """
     answers = answers.reindex(panel["instruction_index"]).set_axis(panel.index)
     opponents = panel.filter(regex="_b$").rename(columns=lambda c: c[:-2])
@@ -61,12 +59,8 @@ def prepare_candidate_comparisons(
         question_id=panel.get("question_id", panel["instruction_index"]),
         source="llm-judge",
     )
-    if rng is not None or "candidate_slot" in panel:
-        candidate_is_a = (
-            panel.candidate_slot.eq("a")
-            if "candidate_slot" in panel
-            else rng.choice([True, False], size=len(panel))
-        )
+    if "candidate_slot" in panel:
+        candidate_is_a = panel.candidate_slot.eq("a")
         comparisons["cache_orientation"] = np.where(
             candidate_is_a, "direct", "reversed"
         )
@@ -93,7 +87,7 @@ def _sample_fingerprint(sampled: pd.DataFrame) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
-def _sampling_metadata(
+def sampling_metadata(
     sampled: pd.DataFrame, sampling: SamplingArgs, seed: int
 ) -> dict[str, object]:
     if sampling.method == "first":
@@ -161,15 +155,6 @@ def recorded_battles(data: CompletionData) -> pd.DataFrame:
     return battles
 
 
-def prepare_recorded_opponents(
-    cfg: RunConfig, battles: pd.DataFrame, *, rng: np.random.Generator
-) -> tuple[pd.DataFrame, dict[str, object]]:
-    """Return a slot-B opponent panel and sampling metadata for the run report."""
-    battles = select_recorded_opponents(cfg, battles, rng=rng)
-    metadata = _sampling_metadata(battles, cfg.run.sampling, cfg.run.seed)
-    return opponent_panel(battles.reset_index(drop=True)), metadata
-
-
 def comparison_groups(frame: pd.DataFrame) -> pd.Series:
     """Return a group ID per input row, linking shared sessions or prompt text transitively."""
     parents = list(range(len(frame)))
@@ -195,30 +180,6 @@ def comparison_groups(frame: pd.DataFrame) -> pd.Series:
             else:
                 seen[value] = i
     return pd.Series([root(i) for i in range(len(frame))], index=frame.index)
-
-
-def prepare_reference_panel(
-    cfg: RunConfig,
-    data: CompletionData,
-    *,
-    max_reference_comparisons: int | None,
-    rng: np.random.Generator | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return historical rating rows and the submission's sampled opponent panel.
-
-    The optional cap applies to historical rows. The panel
-    records each chosen opponent and candidate side using rng or the run seed.
-    """
-
-    battles = recorded_battles(data)
-    references = battles
-    cap = max_reference_comparisons
-    if cap is not None and len(references) > cap:
-        references = references.sample(n=cap, random_state=cfg.run.seed).sort_index()
-    if rng is None:
-        rng = np.random.default_rng(cfg.run.seed)
-    panel = select_recorded_opponents(cfg, battles, rng=rng)
-    return references, panel
 
 
 def scoring_reference_rows(battles: pd.DataFrame) -> pd.DataFrame:
