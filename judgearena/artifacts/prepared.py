@@ -269,7 +269,7 @@ def read_answer_inputs(
     history = None
     if (
         evaluate
-        and manifest["schema_version"] >= 3
+        and manifest["schema_version"] != 2
         and filenames.REFERENCE_BATTLES in manifest["files"]
     ):
         history = restore_nested_columns(

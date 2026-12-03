@@ -43,7 +43,8 @@ def load_manifest(path: str | Path) -> dict[str, Any]:
     """Load the release declaration after verifying all files listed in its manifest."""
     path = Path(path)
     manifest = json.loads((path / filenames.RELEASE_MANIFEST).read_text())
-    if manifest["schema_version"] not in (2, 3):
+    # Development releases used 2 for saved ratings and 3 for the current layout.
+    if manifest["schema_version"] not in (1, 2, 3):
         raise ValueError("Unsupported leaderboard schema version")
     verify_files(path, manifest["files"])
     if "opponent_models" not in manifest:
@@ -91,7 +92,7 @@ def write_manifest(cfg: RunConfig, output: Path, **metadata: Any) -> dict[str, A
     cfg = cfg.model_copy(update={"protocol": cfg.resolved_protocol})
     prepare_run_directory(cfg, output / filenames.EXECUTION_DIR, attach_log=False)
     manifest = dict(
-        schema_version=3,
+        schema_version=1,
         **metadata,
         metrics=[
             m.model_dump(mode="json") for m in cfg.resolved_protocol.scoring.metrics

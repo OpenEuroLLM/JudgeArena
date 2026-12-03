@@ -191,6 +191,7 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
             request.parameters["bootstrap_group"] = "session_id"
     create_release(cfg, battles, panel, release, version="v1")
     manifest, _ = load_release(release)
+    assert manifest["schema_version"] == 1
     assert "ratings.parquet" not in manifest["files"]
     history = pd.read_parquet(release / "reference_battles.parquet")
     assert history.reference_pref.tolist() == battles.reference_pref.tolist()

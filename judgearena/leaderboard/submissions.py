@@ -299,7 +299,7 @@ def submission_table(
             result,
             declared,
             entry_type=entry_type,
-            include_references=manifest["schema_version"] >= 3,
+            include_references=manifest["schema_version"] != 2,
         ):
             if row["entry_type"] == "reference":
                 key = (row["method"], row["model"], tuple(group.items()))
