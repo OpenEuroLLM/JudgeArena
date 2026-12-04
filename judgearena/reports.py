@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from judgearena.constants import REPORT_SCHEMA_VERSION
+
 if TYPE_CHECKING:
     from judgearena.benchmarks.scoring import ConfiguredMetrics
 
@@ -26,7 +28,7 @@ class Report(BaseModel, abc.ABC):
     @computed_field
     @property
     def schema_version(self) -> str:
-        return "2"
+        return REPORT_SCHEMA_VERSION
 
     @computed_field
     @property
