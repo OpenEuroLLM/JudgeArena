@@ -58,7 +58,7 @@ from judgearena.tasks.schema import ResolvedTaskSpec
 
 if TYPE_CHECKING:
     from judgearena.benchmarks.pairwise.baselines import BaselinePlan
-    from judgearena.benchmarks.scoring import ConfiguredMetrics, MetricRuntime
+    from judgearena.benchmarks.scoring import ConfiguredMetrics
     from judgearena.config import RunConfig
     from judgearena.datasets.data import CompletionData
 
@@ -107,14 +107,12 @@ def run_evaluation(
     baseline_plan: BaselinePlan | None = None,
     opponent_panel: pd.DataFrame | None = None,
     metrics: ConfiguredMetrics | None = None,
-    metric_runtime: MetricRuntime | None = None,
 ) -> Path | pd.Series | pd.DataFrame:
     """Load or generate answers, judge them, and save annotations and metrics.
 
     Each opponent_panel row identifies a prompt by instruction_index and supplies
     one saved opponent answer in model_b and completion_b.
     A restored selection already contains the final prompts and scoring history.
-    metric_runtime supplies per-metric scoring overrides.
 
     Generation returns the saved answer manifest path. Evaluation returns its
     report path for an explicit output directory, or the annotation table
@@ -196,7 +194,6 @@ def run_evaluation(
             metrics,
             history,
             annotate_references=annotate,
-            runtime_by_metric=metric_runtime,
         )
         if annotate:
             cfg = freeze_preference_temperature(cfg, history, rng=comparison_rng)
@@ -314,7 +311,6 @@ def run_evaluation(
             "reference_battles": reference_battles,
             "references": selected.reference_models,
         },
-        runtime_by_metric=metric_runtime,
     )
 
     result = _EvaluationResult(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Literal
 
@@ -83,13 +83,9 @@ class BradleyTerryMetric:
         battles: pd.DataFrame,
         *,
         annotate_references: bool,
-        runtime: Mapping[str, object],
     ) -> None:
         """Check the selected column unless the judge will supply it."""
-        prepared = runtime.get("reference_battles")
-        if isinstance(prepared, pd.DataFrame):
-            battles = prepared
-        elif annotate_references and self.reference_pref_col == "pref":
+        if annotate_references and self.reference_pref_col == "pref":
             return
         if not self.reference_preferences(battles).notna().any():
             raise ValueError(
