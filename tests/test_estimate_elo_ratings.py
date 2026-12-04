@@ -487,14 +487,20 @@ def test_run_elo_calibration_reuses_judge_and_cache(monkeypatch, tmp_path, swap_
         raise AssertionError("Cached judging and calibration must not load a model")
 
     monkeypatch.setattr(models, "make_model", unavailable)
-    cfg = build_run_config(
-        [
-            "--config",
-            str(Path(result["result_path"]).parent / "config.yaml"),
-            "--protocol.judge.calibrate_temperature",
-            "yes",
-        ]
-    )
+    path = Path(result["result_path"]).parent / "config.yaml"
+    if swap_mode == "both":
+        import yaml
+
+        snapshot = yaml.safe_load(path.read_text())
+        spec = snapshot["resolved_task"]["spec"]
+        spec["dataset"].update(adapter="arena_battles", format="ComparIA")
+        spec["protocol"].update(
+            runner="elo", arena="ComparIA", baseline={"strategy": "none"}
+        )
+        snapshot.update(protocol=None, elo={"calibrate_temperature": True})
+        path = path.with_name("legacy.yaml")
+        path.write_text(yaml.safe_dump(snapshot))
+    cfg = build_run_config(["--config", str(path)])
     cfg.run.result_folder = str(tmp_path / "replay")
     replay = run_graph_evaluation(cfg)
     assert _pairwise_metric(replay) == _pairwise_metric(result)
