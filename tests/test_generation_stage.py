@@ -47,7 +47,7 @@ def test_generate_replay_then_judge_saved_answers(tmp_path, monkeypatch, runner)
     )
     generated = run_benchmark(cfg, data=data, output_dir=tmp_path / "generated")
     assert generated.name == "generation.json"
-    assert not (generated.parent / "evaluation.json").exists()
+    assert not (generated.parent / "results.json").exists()
     answers = pd.read_parquet(generated.parent / "answers.parquet")
     assert answers.completion.tolist() == ["answer"]
     assert len(answers.messages.iloc[0]) == 2

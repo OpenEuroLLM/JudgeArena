@@ -65,23 +65,22 @@ def finish_evaluation(
     model: str,
     artifacts: Mapping[str, str | Path],
 ) -> Path:
-    """Write evaluation.json so consumers need not know each runner's filenames.
+    """Write results.json so consumers need not know each runner's filenames.
 
     Call after saving the run's artifacts; checksums capture their final contents.
     """
     output = Path(output_dir).resolve()
     paths = {"config": output / filenames.CONFIG, **artifacts}
-    if not {"report", "metric_data"} <= paths.keys():
-        raise ValueError("Evaluation requires report and metric_data artifacts")
+    if "metric_data" not in paths:
+        raise ValueError("Evaluation requires a metric_data artifact")
     # Relative paths keep the manifest usable when the run directory is copied.
     paths = {
         role: str(Path(path).resolve().relative_to(output))
         for role, path in paths.items()
     }
     payload = {
-        "schema_version": 1,
+        **report.to_dict(),
         "model": model,
-        "metrics": report.metrics,
         "artifacts": paths,
         # Include replay dependencies too, but exclude manifests and changing logs.
         "files": {
@@ -90,12 +89,12 @@ def finish_evaluation(
             if path.is_file()
             and path
             not in {
-                output / filenames.EVALUATION,
+                output / filenames.RESULTS,
                 output / filenames.SUBMISSION_RECEIPT,
             }
             and path.suffix != ".log"
         },
     }
-    target = output / filenames.EVALUATION
+    target = output / filenames.RESULTS
     target.write_text(json.dumps(to_jsonable(payload), indent=2) + "\n")
     return target

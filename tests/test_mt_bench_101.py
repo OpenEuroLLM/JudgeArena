@@ -328,7 +328,7 @@ def test_run_mt_bench_101_dummy_reuses_cache(tmp_path, monkeypatch, with_preload
     task = get_packaged_task("mt-bench-101")
     prefs = run_evaluation(cfg, task)
     assert prefs.tolist() == pytest.approx([0.5])
-    report = json.loads(next(tmp_path.glob("*/results-*.json")).read_text())
+    report = json.loads(next(tmp_path.glob("*/results.json")).read_text())
     variants = report["metadata"]["judge_prompts"]
     assert len(variants) == 1
     assert variants[0]["judge_parser"] == "mt-bench-101-score"

@@ -117,7 +117,7 @@ def run_evaluation(
     metric_runtime supplies per-metric scoring overrides.
 
     Generation returns the saved answer manifest path. Evaluation returns its
-    manifest path for an explicit output directory, or the annotation table
+    report path for an explicit output directory, or the annotation table
     (single-answer) or preference series (pairwise) otherwise.
     """
 
@@ -341,20 +341,17 @@ def run_evaluation(
         reference_annotations=reference_annotations,
         reference_outcomes=reference_outcomes,
     )
-    manifest = _save_evaluation(
+    report_path = _save_evaluation(
         cfg,
         selected,
         result,
         res_folder,
-        report_name=filenames.RESULTS
-        if output_dir is not None
-        else f"results-{name}.json",
         resolved_prompt=resolved_prompt,
         metrics=metrics,
         run_started_at=run_started_at,
     )
     if output_dir is not None:
-        return manifest
+        return report_path
     return annotations if result.preferences is None else result.preferences
 
 
@@ -380,7 +377,6 @@ def _save_evaluation(
     result: _EvaluationResult,
     res_folder: Path,
     *,
-    report_name: str,
     resolved_prompt: ResolvedJudgePrompt,
     metrics: ConfiguredMetrics,
     run_started_at: datetime,
@@ -437,7 +433,6 @@ def _save_evaluation(
             },
         )
     report.render(metrics)
-    report_path = report.save(res_folder / report_name)
     eval_instruction_index = (
         result.annotations["instruction_index"].drop_duplicates().tolist()
     )
@@ -448,7 +443,7 @@ def _save_evaluation(
         output_dir=res_folder,
         entrypoint="judgearena.benchmarks.evaluation.run_evaluation",
         run=cfg.model_dump(),
-        results=report.to_dict(),
+        results=report.model_dump(exclude={"metrics"}, exclude_none=True),
         input_payloads={
             "instruction_index": eval_instruction_index,
             "instructions": evaluated["instruction"].tolist(),
@@ -493,7 +488,7 @@ def _save_evaluation(
     if not independent:
         frames["metric_data"] = (filenames.OUTCOMES, result.metric_data)
 
-    artifacts = {"report": report_path}
+    artifacts: dict[str, Path] = {}
     for role, (filename, frame) in frames.items():
         if frame is not None:
             artifacts[role] = res_folder / filename
