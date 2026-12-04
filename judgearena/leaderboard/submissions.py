@@ -17,6 +17,7 @@ from filelock import FileLock
 from judgearena.artifacts import filenames
 from judgearena.artifacts.metadata import to_jsonable
 from judgearena.artifacts.run import file_checksum, verify_files
+from judgearena.constants import REPORT_SCHEMA_VERSION
 from judgearena.leaderboard.release import (
     load_manifest,
 )
@@ -344,7 +345,7 @@ def load_evaluation(path: str | Path) -> dict[str, Any]:
     result = json.loads(path.read_text())
     artifacts, files = result.get("artifacts", {}), result.get("files", {})
     if (
-        result.get("schema_version") != "2"
+        result.get("schema_version") != REPORT_SCHEMA_VERSION
         or not {"config", "metric_data"} <= artifacts.keys()
         or not {"metrics", "model"} <= result.keys()
     ):

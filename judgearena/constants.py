@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 GENERATION_SCHEMA_VERSION = 1
+RELEASE_SCHEMA_VERSION = 1
 REPORT_SCHEMA_VERSION = "2"
 METADATA_SCHEMA_VERSION = "judgearena-run-metadata/v1"
 INFERENCE_CACHE_SCHEMA_VERSION = "judgearena-inference-cache/v1"
