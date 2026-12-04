@@ -483,3 +483,7 @@ Here the adapter supplies `expected` and `mean_score` reports the pass rate. Rep
 ### M-IFEval
 
 [Setup, language variants and scoring](definitions/m_ifeval/README.md)
+
+### Multi-IF
+
+[Setup, language variants and scoring](definitions/multi_if/README.md)

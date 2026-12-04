@@ -1,0 +1,29 @@
+schema_version: 1
+task: multi-if
+task_version: 1
+description: Multilingual instruction following over two or three conversation turns.
+tags: [multilingual, instruction-following]
+variants:
+  selector: lang
+  values: [en, fr, es, it, pt, ru, hi, zh]
+  groups:
+    eu: [en, fr, es, it, pt]
+dataset:
+  adapter: ./benchmark.py:Conversations
+  sources:
+    conversations:
+      type: huggingface_dataset
+      repo_id: facebook/Multi-IF
+      revision: "0ab97ce0b45c7f57772e8ba2ac1616f4b00bd3aa"
+      allow_patterns: [multiIF_20241018.csv]
+protocol:
+  runner: single_answer
+  generation:
+    mode: multi_turn_chat
+  judge:
+    checker: ./benchmark.py:check
+  scoring:
+    metrics:
+      - metric: ./benchmark.py:TurnAccuracy
+        name: instruction_following
+        breakdown_by: [lang]
