@@ -22,7 +22,11 @@ from judgearena.cache.sqlite import (
     stable_json_dumps,
     write_descriptor,
 )
-from judgearena.constants import VLLM_DEFAULT_TEMPERATURE, VLLM_DEFAULT_TOP_P
+from judgearena.constants import (
+    INFERENCE_CACHE_SCHEMA_VERSION,
+    VLLM_DEFAULT_TEMPERATURE,
+    VLLM_DEFAULT_TOP_P,
+)
 from judgearena.inference import InferenceResult, validate_decision_input
 
 _ROLE_MAP = {"human": "user", "ai": "assistant", "system": "system"}
@@ -123,7 +127,7 @@ def build_model_descriptor(
         }
 
     descriptor = {
-        "schema_version": "judgearena-inference-cache/v1",
+        "schema_version": INFERENCE_CACHE_SCHEMA_VERSION,
         "provider": provider,
         "model": model_name,
         "input_mode": input_mode,

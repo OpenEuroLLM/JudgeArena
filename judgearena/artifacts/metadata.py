@@ -19,13 +19,13 @@ from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from judgearena.constants import METADATA_SCHEMA_VERSION
 from judgearena.usage import current_run_usage
 
 if TYPE_CHECKING:
     from judgearena.tasks.schema import ResolvedTaskSpec
 
 METADATA_FILENAME = "run-metadata.v1.json"
-METADATA_SCHEMA_VERSION = "judgearena-run-metadata/v1"
 _REQUIREMENT_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9_.-]*)")
 
 

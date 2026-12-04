@@ -10,6 +10,7 @@ import pandas as pd
 
 from judgearena.artifacts import filenames
 from judgearena.artifacts.run import file_checksums, read_metric_data, verify_files
+from judgearena.constants import GENERATION_SCHEMA_VERSION
 from judgearena.datasets.data import restore_nested_columns
 
 if TYPE_CHECKING:
@@ -29,7 +30,7 @@ def save_generation(
     )
     instructions.to_parquet(folder / filenames.INSTRUCTIONS)
     payload = dict(
-        schema_version=1,
+        schema_version=GENERATION_SCHEMA_VERSION,
         model=cfg.model.name,
         generation_kwargs=cfg.model.evaluated_generation_kwargs(),
         files=file_checksums(folder, exclude=(filenames.GENERATION,)),
@@ -48,7 +49,7 @@ def read_answers(
     if manifest.exists():
         saved = json.loads(manifest.read_text())
         if (
-            saved.get("schema_version") != 1
+            saved.get("schema_version") != GENERATION_SCHEMA_VERSION
             or not {filenames.ANSWERS, filenames.INSTRUCTIONS, filenames.CONFIG}
             <= saved.get("files", {}).keys()
         ):

@@ -18,6 +18,7 @@ from judgearena.artifacts.prepared import (
 )
 from judgearena.artifacts.run import file_checksums, prepare_run_directory, verify_files
 from judgearena.benchmarks.registry import resolve_benchmark
+from judgearena.constants import RELEASE_SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
@@ -29,7 +30,7 @@ def load_manifest(path: str | Path) -> dict[str, Any]:
     """Load the release declaration after verifying all files listed in its manifest."""
     path = Path(path)
     manifest = json.loads((path / filenames.RELEASE_MANIFEST).read_text())
-    if manifest.get("schema_version") != 1:
+    if manifest.get("schema_version") != RELEASE_SCHEMA_VERSION:
         raise ValueError(
             "Unsupported leaderboard schema version; recreate the release."
         )
@@ -64,7 +65,7 @@ def write_manifest(cfg: RunConfig, output: Path, **metadata: Any) -> dict[str, A
     cfg = cfg.model_copy(update={"protocol": cfg.resolved_protocol})
     prepare_run_directory(cfg, output / filenames.EXECUTION_DIR, attach_log=False)
     manifest = dict(
-        schema_version=1,
+        schema_version=RELEASE_SCHEMA_VERSION,
         **metadata,
         metrics=[
             m.model_dump(mode="json") for m in cfg.resolved_protocol.scoring.metrics
