@@ -150,7 +150,9 @@ def test_unknown_elo_task_errors(capture_mains):
 
 
 def test_pairwise_without_native_baseline_requires_model_path_b(capture_mains):
-    with pytest.raises(SystemExit, match="Set model.baseline to one model ID or a list of opponents"):
+    with pytest.raises(
+        SystemExit, match="Set model.baseline to one model ID or a list of opponents"
+    ):
         cli_module.cli(
             [
                 "--task",
