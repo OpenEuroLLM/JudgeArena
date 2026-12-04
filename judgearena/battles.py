@@ -15,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 
 def preference_values(values: pd.Series) -> pd.Series:
@@ -75,32 +77,15 @@ def comparison_components(
     df: pd.DataFrame, models: Iterable[str] | None = None
 ) -> list[frozenset[str]]:
     """Return connected components of the model comparison graph."""
-    model_set = set(models or ())
-    model_set.update(df["model_a"].dropna().astype(str))
-    model_set.update(df["model_b"].dropna().astype(str))
-    adjacency = {model: set() for model in model_set}
-    for model_a, model_b in df[["model_a", "model_b"]].itertuples(
-        index=False, name=None
-    ):
-        model_a, model_b = str(model_a), str(model_b)
-        adjacency[model_a].add(model_b)
-        adjacency[model_b].add(model_a)
-
-    components: list[frozenset[str]] = []
-    unseen = set(adjacency)
-    while unseen:
-        start = min(unseen)
-        stack = [start]
-        component = set()
-        while stack:
-            model = stack.pop()
-            if model in component:
-                continue
-            component.add(model)
-            stack.extend(adjacency[model] - component)
-        unseen -= component
-        components.append(frozenset(component))
-    return components
+    if df.model_a.isna().any() or df.model_b.isna().any():
+        raise ValueError("Comparison rows require both model names.")
+    a, b = df.model_a.astype(str), df.model_b.astype(str)
+    requested = set(models) if models is not None else set()
+    names = pd.Index(sorted(requested | set(a) | set(b)))
+    edges = names.get_indexer(a), names.get_indexer(b)
+    graph = coo_matrix((np.ones(len(df)), edges), shape=(len(names), len(names)))
+    _, labels = connected_components(graph, directed=False)
+    return [frozenset(group) for group in names.groupby(labels).values()]
 
 
 def require_connected_pool(df: pd.DataFrame, models: Iterable[str] = ()) -> None:
