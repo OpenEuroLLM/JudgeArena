@@ -12,13 +12,13 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
-    CliSettingsSource,
     CliSuppress,
     InitSettingsSource,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
 
+from judgearena.deprecations import migrate, parse_overrides
 from judgearena.log import get_logger
 from judgearena.models import build_default_judge_model_kwargs
 from judgearena.prompts.registry import prompt_option_files
@@ -763,14 +763,17 @@ def resolve_cli_config(
     argv, *, config_path=None, settings_cls=RunConfig, allowed_sections=None
 ):
     """Resolve task/config/CLI values before command-specific model validation."""
-    overrides = CliSettingsSource(settings_cls, cli_parse_args=argv)()
+    overrides = parse_overrides(settings_cls, argv)
+    legacy = overrides.pop("elo", None)
     values = (
-        _read_config(config_path, task_override=overrides.get("task"))
+        _read_config(config_path, task_override=overrides.get("task"), cli_elo=legacy)
         if config_path
         else {}
     )
     if "task" in overrides:
         values = {**values, "task": overrides["task"]}
+    if not config_path and legacy is not None:
+        migrate(values, legacy)
     values = settings_cls._merge_task_overrides(values)
     if allowed_sections is not None and (set(values) | set(overrides)) - set(
         allowed_sections
@@ -805,7 +808,9 @@ def build_run_config(argv: list[str] | None = None) -> RunConfig:
     return cfg
 
 
-def _read_config(path: str | Path, *, task_override: str | None = None) -> dict:
+def _read_config(
+    path: str | Path, *, task_override: str | None = None, cli_elo: dict | None = None
+) -> dict:
     """Read YAML, resolving component and prompt paths beside the configuration file."""
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
@@ -818,6 +823,7 @@ def _read_config(path: str | Path, *, task_override: str | None = None) -> dict:
     hash_matches = isinstance(resolved, dict) and resolved.get("provenance", {}).get(
         "resolved_sha256"
     ) == _canonical_sha256(resolved.get("spec", {}))
+    migrate(data, cli_elo)
     resolve_component_paths(data, Path(path).resolve().parent)
     data = RunConfig._merge_task_overrides(data)
     for prompt in config_prompts(data):
