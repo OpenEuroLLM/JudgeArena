@@ -15,7 +15,6 @@ from judgearena.artifacts import (
     write_annotations,
     write_run_metadata_safely,
 )
-from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.meta_eval.annotate import (
     prepare_reference_comparisons,
@@ -158,18 +157,8 @@ def run_meta_eval(
         started_at_utc=run_started_at,
     )
     logger.info("Meta-eval results written to %s", result_dir)
-    manifest = finish_evaluation(
-        result_dir,
-        report,
-        model=cfg.judge.model,
-        artifacts={
-            "report": result_path,
-            "metric_data": result_dir / "battles.parquet",
-            "annotations": result_dir / "annotations.parquet",
-        },
-    )
     return (
-        manifest
+        result_path
         if output_dir is not None
         else {**results, "result_path": str(result_path)}
     )

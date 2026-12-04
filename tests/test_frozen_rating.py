@@ -184,8 +184,8 @@ def test_ordinary_elo_frozen_and_joint_replay(tmp_path, monkeypatch):
     )
 
     def run(config, folder):
-        manifest = run_benchmark(config, data=data, output_dir=tmp_path / folder)
-        return json.loads(manifest.read_text())["metrics"]
+        report = run_benchmark(config, data=data, output_dir=tmp_path / folder)
+        return json.loads(report.read_text())["metrics"]
 
     results = run(cfg, "first")
     frozen = results["bradley_terry"]

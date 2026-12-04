@@ -15,7 +15,6 @@ from judgearena.artifacts import (
     write_annotations,
     write_run_metadata_safely,
 )
-from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.battles import judged_battles
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.pairwise.baselines import resolve_baseline_plan
@@ -377,23 +376,8 @@ def run_evaluation(
         res_folder / "answers.parquet",
     )
     write_annotations(annotations, res_folder / "annotations.parquet")
-    metric_path = res_folder / "annotations.parquet"
     if not independent:
-        metric_path = res_folder / "outcomes.parquet"
-        write_annotations(metric_data, metric_path)
-    artifacts = {
-        "report": report_path,
-        "metric_data": metric_path,
-        "answers": res_folder / "answers.parquet",
-        "annotations": res_folder / "annotations.parquet",
-    }
+        write_annotations(metric_data, res_folder / "outcomes.parquet")
     if reference_scores is not None:
-        artifacts["reference_battles"] = res_folder / "reference-battles.parquet"
-        write_annotations(reference_scores, artifacts["reference_battles"])
-    manifest = finish_evaluation(
-        res_folder,
-        report,
-        model=cfg.model.name,
-        artifacts=artifacts,
-    )
-    return manifest if output_dir is not None else result
+        write_annotations(reference_scores, res_folder / "reference-battles.parquet")
+    return report_path if output_dir is not None else result

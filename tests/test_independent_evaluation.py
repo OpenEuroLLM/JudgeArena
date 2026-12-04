@@ -227,13 +227,11 @@ def test_independent_evaluation_reuses_answers_and_preserves_results(
             pd.testing.assert_frame_equal(first, annotations)
             assert metadata["usage"]["total"]["requests"] == 0
         report = json.loads(next((tmp_path / run).rglob("results-*.json")).read_text())
-        manifest = next((tmp_path / run).rglob("evaluation.json"))
-        artifacts = json.loads(manifest.read_text())["artifacts"]
-        answers = read_metric_data(manifest.parent / artifacts["answers"])
+        folder = next((tmp_path / run).rglob("answers.parquet")).parent
+        answers = read_metric_data(folder / "answers.parquet")
         assert set(answers.instruction_index) == {"saved", 1}
-        artifact = artifacts["metric_data"]
         rescored = build_metric("mean_score").calculate(
-            read_metric_data(manifest.parent / artifact)
+            read_metric_data(folder / "annotations.parquet")
         )
         assert rescored == report["metrics"]["mean_score"]
         assert rescored["criteria"]["clarity"]["score"] == 0.6
@@ -576,12 +574,6 @@ def test_saved_run_replays_prompt_snapshot_after_original_changes(
     data = CompletionData(pd.DataFrame({"instruction": ["Q"]}))
     first = run_benchmark(cfg, data=data)
     saved = next((tmp_path / "results").rglob("config.yaml"))
-    manifest = json.loads((saved.parent / "evaluation.json").read_text())
-    assert all(
-        str(path.relative_to(saved.parent)) in manifest["files"]
-        for path in (saved.parent / "prompts").rglob("*")
-        if path.is_file()
-    )
     user.unlink()
     system.unlink()
     criteria.unlink()

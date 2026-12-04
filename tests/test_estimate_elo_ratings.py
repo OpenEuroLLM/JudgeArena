@@ -200,8 +200,7 @@ def test_joint_fit_anchors_opponent(preferences, expected_tie):
 
 def run_graph_evaluation(cfg: RunConfig, task=None) -> dict:
     cfg = cfg.for_task(task)
-    manifest = run_benchmark(cfg, output_dir=Path(cfg.run.result_folder) / "evaluation")
-    report = manifest.parent / json.loads(manifest.read_text())["artifacts"]["report"]
+    report = run_benchmark(cfg, output_dir=Path(cfg.run.result_folder) / "evaluation")
     return {**json.loads(report.read_text()), "result_path": str(report)}
 
 
@@ -265,25 +264,9 @@ def test_run_elo_without_bradley_terry_skips_rating_artifacts(tmp_path):
     assert set(result["metrics"]) == {"pairwise_win_rate"}
     # Graph runs use the same saved-answer and evaluation artifacts as other tasks.
     assert len(pd.read_parquet(next(tmp_path.rglob("answers.parquet")))) == 10
-    manifest = next(tmp_path.rglob("evaluation.json"))
-    from judgearena.artifacts.evaluation import metric_data_checksum
-
-    checksum_data = pd.DataFrame({"pref": [0.5, 0.75], "model": ["a", "b"]})
-    checksum_path = tmp_path / "checksum.parquet"
-    checksum_data.to_parquet(checksum_path, index=False)
-    original = metric_data_checksum(checksum_path)
-    checksum_data[["model", "pref"]].to_parquet(
-        checksum_path, index=False, compression=None
-    )
-    assert metric_data_checksum(checksum_path) == original
-    checksum_data.loc[0, "pref"] = np.nextafter(0.5, 1.0)
-    checksum_data.to_parquet(checksum_path, index=False)
-    assert metric_data_checksum(checksum_path) != original
-
-    metadata = json.loads((manifest.parent / "run-metadata.v1.json").read_text())
-    assert all(
-        (manifest.parent / item["path"]).is_file() for item in metadata["artifacts"]
-    )
+    folder = next(tmp_path.rglob("answers.parquet")).parent
+    metadata = json.loads((folder / "run-metadata.v1.json").read_text())
+    assert all((folder / item["path"]).is_file() for item in metadata["artifacts"])
     assert not list(tmp_path.rglob("bootstrap_ratings.csv"))
     assert not list(tmp_path.rglob("elo_ratings.json"))
     log_text = next(tmp_path.rglob("run-*.log")).read_text()
@@ -462,10 +445,6 @@ def test_elo_language_variant_resolves_and_filters(
 
 @pytest.mark.parametrize("swap_mode", ["fixed", "both"])
 def test_run_elo_calibration_reuses_judge_and_cache(monkeypatch, tmp_path, swap_mode):
-    from unittest.mock import Mock
-
-    finish = Mock(wraps=pairwise_runner.finish_evaluation)
-    monkeypatch.setattr(pairwise_runner, "finish_evaluation", finish)
     captured = {}
     loaded_models = []
 
@@ -525,13 +504,10 @@ def test_run_elo_calibration_reuses_judge_and_cache(monkeypatch, tmp_path, swap_
     cfg.run.result_folder = str(tmp_path / "replay")
     replay = run_graph_evaluation(cfg)
     assert _pairwise_metric(replay) == _pairwise_metric(result)
-    assert finish.call_count == 2  # One finalization per live/replay run.
     replay_dir = Path(replay["result_path"]).parent
     pd.testing.assert_frame_equal(
         battles, pd.read_parquet(replay_dir / "outcomes.parquet")
     )
-    manifest = json.loads((replay_dir / "evaluation.json").read_text())
-    assert "outcomes.parquet" in manifest["files"]
     assert not (replay_dir / "battles.parquet").exists()
 
 
@@ -855,14 +831,12 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
         ),
     )
     first = run_benchmark(cfg, data=data, output_dir=tmp_path / "first")
-    manifest = json.loads(first.read_text())
-    artifacts = manifest["artifacts"]
-    report = json.loads((first.parent / artifacts["report"]).read_text())
+    report = json.loads(first.read_text())
     assert report["report_type"] == "ComparisonReport"
     assert report["arena"] == "elo-comparia"
     assert report["metrics"]["count_rows"] == {"count": 6}
-    judgments = read_metric_data(first.parent / artifacts["metric_data"])
-    references = read_metric_data(first.parent / artifacts["reference_battles"])
+    judgments = read_metric_data(first.parent / "outcomes.parquet")
+    references = read_metric_data(first.parent / "reference-battles.parquet")
     assert len(judgments) == 6 and len(references) == 30
     assert {"pref", "pref_hard", "completion_a"}.isdisjoint(references)
     assert references.reference_pref.notna().all()
@@ -925,14 +899,14 @@ def test_supplied_panel_reuses_one_answer_for_two_fixed_opponents(
     cfg = _default_args(result_folder=str(tmp_path), store_root=str(tmp_path / "cache"))
 
     def evaluate(folder):
-        manifest = pairwise_runner.run_evaluation(
+        report = pairwise_runner.run_evaluation(
             cfg, data=data, opponent_panel=panel, output_dir=folder
         )
-        return json.loads(manifest.read_text())
+        return json.loads(report.read_text())
 
     live = tmp_path / "live"
     saved = evaluate(live)
-    outcomes = pd.read_parquet(live / saved["artifacts"]["metric_data"])
+    outcomes = pd.read_parquet(live / "outcomes.parquet")
     assert set(saved["metrics"]["bradley_terry"]["reference_ratings"]) == set(
         ARENA_MODELS
     )
@@ -953,5 +927,5 @@ def test_supplied_panel_reuses_one_answer_for_two_fixed_opponents(
     assert replay["metrics"] == saved["metrics"]
     pd.testing.assert_frame_equal(
         outcomes,
-        pd.read_parquet(tmp_path / "replay" / replay["artifacts"]["metric_data"]),
+        pd.read_parquet(tmp_path / "replay" / "outcomes.parquet"),
     )
