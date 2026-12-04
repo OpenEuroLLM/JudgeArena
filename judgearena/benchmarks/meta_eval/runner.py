@@ -20,7 +20,7 @@ from judgearena.artifacts import (
     write_annotations,
     write_run_metadata_safely,
 )
-from judgearena.artifacts.evaluation import finish_evaluation
+from judgearena.artifacts.run import finish_evaluation
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.meta_eval.annotate import (
     prepare_reference_comparisons,

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import count
@@ -32,6 +33,7 @@ from judgearena.utils.extensions import (
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
+    from judgearena.reports import Report
 
 logger = get_logger(__name__)
 _run_handlers: ContextVar[list[FileHandler] | None] = ContextVar(
@@ -185,3 +187,66 @@ def read_metric_data(path: str | Path) -> pd.DataFrame:
             dtype=object,
         )
     return frame
+
+
+def file_checksum(path: str | Path) -> str:
+    """Detect byte-level changes to a saved artifact."""
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_files(root: str | Path, files: Mapping[str, str]) -> None:
+    """Verify file contents and require every path to stay inside the artifact folder."""
+    root = Path(root).resolve()
+    for name, expected in files.items():
+        path = (root / name).resolve()
+        if (
+            not path.is_relative_to(root)
+            or not path.is_file()
+            or file_checksum(path) != expected
+        ):
+            raise ValueError(f"Artifact checksum mismatch: {name}")
+
+
+def file_checksums(
+    root: Path, *, exclude: tuple[str, ...] = (), include_logs: bool = False
+) -> dict[str, str]:
+    """Hash files relative to the run or release directory."""
+    excluded = {root / name for name in exclude}
+    return {
+        str(path.relative_to(root)): file_checksum(path)
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+        and path not in excluded
+        and (include_logs or path.suffix != ".log")
+    }
+
+
+def finish_evaluation(
+    output_dir: str | Path,
+    report: Report,
+    *,
+    model: str,
+    artifacts: Mapping[str, str | Path],
+) -> Path:
+    """Write results.json so consumers need not know each runner's filenames.
+
+    Call after saving the run's artifacts; checksums capture their final contents.
+    """
+    output = Path(output_dir).resolve()
+    paths = {"config": output / filenames.CONFIG, **artifacts}
+    if "metric_data" not in paths:
+        raise ValueError("Evaluation requires a metric_data artifact")
+    # Relative paths keep the manifest usable when the run directory is copied.
+    paths = {
+        role: str(Path(path).resolve().relative_to(output))
+        for role, path in paths.items()
+    }
+    return report.save(
+        output / filenames.RESULTS,
+        model=model,
+        artifacts=paths,
+        files=file_checksums(
+            output, exclude=(filenames.RESULTS, filenames.SUBMISSION_RECEIPT)
+        ),
+    )

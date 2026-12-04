@@ -807,3 +807,21 @@ def test_missing_reference_pref_does_not_start_inference(arena, tmp_path, monkey
         evaluate_release(board, cfg.model, tmp_path / "submission")
     with pytest.raises(ValueError, match="pref"):
         run_benchmark(cfg, data=data, output_dir=tmp_path / "direct")
+
+
+def test_scoring_row_checksum(tmp_path):
+    import numpy as np
+
+    from judgearena.leaderboard.submissions import metric_data_checksum
+
+    checksum_data = pd.DataFrame({"pref": [0.5, 0.75], "model": ["a", "b"]})
+    checksum_path = tmp_path / "checksum.parquet"
+    checksum_data.to_parquet(checksum_path, index=False)
+    original = metric_data_checksum(checksum_path)
+    checksum_data[["model", "pref"]].to_parquet(
+        checksum_path, index=False, compression=None
+    )
+    assert metric_data_checksum(checksum_path) == original
+    checksum_data.loc[0, "pref"] = np.nextafter(0.5, 1.0)
+    checksum_data.to_parquet(checksum_path, index=False)
+    assert metric_data_checksum(checksum_path) != original

@@ -10,15 +10,13 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import pandas as pd
+import pyarrow.parquet as pq
 import yaml
 from filelock import FileLock
 
 from judgearena.artifacts import filenames
-from judgearena.artifacts.evaluation import (
-    load_evaluation,
-    metric_data_checksum,
-    verify_files,
-)
+from judgearena.artifacts.metadata import to_jsonable
+from judgearena.artifacts.run import file_checksum, verify_files
 from judgearena.leaderboard.release import (
     bootstrap_settings,
     load_manifest,
@@ -368,3 +366,44 @@ def submission_table(
     if unknown:
         raise ValueError(f"Unknown table columns: {sorted(unknown)}")
     return table.loc[:, columns].reset_index(drop=True)
+
+
+def metric_data_checksum(path: str | Path) -> str:
+    """Identify equivalent scoring rows despite Parquet encoding or column order.
+
+    Row order remains significant; this identifies replayed data, not shuffled data.
+    """
+    path = Path(path)
+    if path.suffix != ".parquet":
+        return file_checksum(path)
+    table = pq.read_table(path)
+    table = table.select(sorted(table.column_names))
+    # Native values retain float precision and nested data across Parquet encodings.
+    payload = {"columns": table.column_names, "rows": table.to_pylist()}
+    return hashlib.sha256(
+        json.dumps(to_jsonable(payload), sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def load_evaluation(path: str | Path) -> dict[str, Any]:
+    """Read a result only after validating its declared artifacts."""
+    path = Path(path)
+    output = path.parent.resolve()
+    result = json.loads(path.read_text())
+    artifacts, files = result.get("artifacts", {}), result.get("files", {})
+    legacy = path.name == "evaluation.json"
+    if (
+        result.get("schema_version") != (1 if legacy else "2")
+        or not {"config", "metric_data"} <= artifacts.keys()
+        or not {"metrics", "model"} <= result.keys()
+        or (legacy and "report" not in artifacts)
+    ):
+        raise ValueError("Evaluation has no complete artifact manifest")
+    if not set(artifacts.values()) <= files.keys():
+        raise ValueError("Evaluation artifacts are missing checksums")
+    verify_files(output, files)
+    if legacy:
+        report = json.loads((output / artifacts["report"]).read_text())
+        if report.get("metrics") != result.get("metrics"):
+            raise ValueError("Evaluation metrics do not match its report")
+    return result

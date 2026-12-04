@@ -17,8 +17,8 @@ from judgearena.artifacts import (
     write_annotations,
     write_run_metadata_safely,
 )
-from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.artifacts.generation import read_answers, save_generation
+from judgearena.artifacts.run import finish_evaluation
 from judgearena.battles import judged_battles
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.inputs import SelectedInputs, select_inputs

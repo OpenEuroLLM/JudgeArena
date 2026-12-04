@@ -12,13 +12,11 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from judgearena.artifacts import filenames
-from judgearena.artifacts.evaluation import file_checksum as checksum
-from judgearena.artifacts.evaluation import verify_files
 from judgearena.artifacts.prepared import (
     import_recorded_panel,
     write_recorded_inputs,
 )
-from judgearena.artifacts.run import prepare_run_directory
+from judgearena.artifacts.run import file_checksums, prepare_run_directory, verify_files
 from judgearena.benchmarks.elo.references import read_reference_ratings
 from judgearena.benchmarks.registry import resolve_benchmark
 
@@ -97,11 +95,7 @@ def write_manifest(cfg: RunConfig, output: Path, **metadata: Any) -> dict[str, A
         metrics=[
             m.model_dump(mode="json") for m in cfg.resolved_protocol.scoring.metrics
         ],
-        files={
-            str(p.relative_to(output)): checksum(p)
-            for p in sorted(output.rglob("*"))
-            if p.is_file()
-        },
+        files=file_checksums(output, include_logs=True),
     )
     (output / filenames.RELEASE_MANIFEST).write_text(
         json.dumps(manifest, indent=2) + "\n"
