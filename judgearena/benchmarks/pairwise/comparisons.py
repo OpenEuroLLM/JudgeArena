@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
@@ -13,7 +14,7 @@ from judgearena.benchmarks.execution import (
     complete_missing,
     load_or_generate_completions,
 )
-from judgearena.benchmarks.pairwise.baselines import BaselinePlan
+from judgearena.benchmarks.pairwise.baselines import BaselinePlan, resolve_baseline_plan
 from judgearena.datasets.data import CompletionData, _require_columns, validate_messages
 from judgearena.generate import (
     generate_base,
@@ -70,6 +71,7 @@ def conversation_comparisons(
     turns: Literal["all", "last"] | tuple[int, ...] | None = None,
     *,
     source_ids: pd.Series | None = None,
+    allow_empty: bool = False,
 ) -> pd.DataFrame:
     """Expand each candidate pair into selected assistant-ending prefixes.
 
@@ -127,8 +129,20 @@ def conversation_comparisons(
                 item["reference_pref"] = float("nan")
             rows.append(item)
     if not rows:
+        if allow_empty:
+            return frame.iloc[:0].copy()
         raise ValueError("No conversation turns match the judging selection.")
     return pd.DataFrame(rows).set_index("comparison_id")
+
+
+def prepare_reference_comparisons(
+    sample: pd.DataFrame, *, turns=None, allow_empty=False
+) -> pd.DataFrame:
+    """Use physical battle IDs for judging normalized reference comparisons."""
+    comparisons = sample.set_index("battle_id", drop=False).assign(
+        instruction_id=sample["battle_id"].to_numpy(), cache_orientation="direct"
+    )
+    return conversation_comparisons(comparisons, turns, allow_empty=allow_empty)
 
 
 def select_reference_battles(battles: pd.DataFrame) -> pd.DataFrame:
@@ -199,6 +213,32 @@ def select_instructions(cfg, instructions):
     return selected
 
 
+def prepare_completion_inputs(
+    cfg: RunConfig,
+    instructions: pd.DataFrame,
+    *,
+    baseline_plan: BaselinePlan | None = None,
+) -> tuple[pd.DataFrame, BaselinePlan | None]:
+    """Apply the run's sampling settings to the instruction table.
+
+    Return the selected rows and the supplied baseline assignments, resolving
+    assignments from the task when pairwise evaluation needs them.
+    """
+    assert cfg.resolved_task is not None
+    runner = cfg.resolved_task.spec.protocol.runner
+    if runner not in {"single_answer", "pairwise"}:
+        raise ValueError(f"Runner {runner!r} does not evaluate candidate completions")
+    selected = select_instructions(cfg, instructions)
+    if baseline_plan is None and cfg.stage == "evaluate" and runner == "pairwise":
+        baseline_plan = resolve_baseline_plan(
+            task_id=cfg.task,
+            task=cfg.resolved_task,
+            runtime_baseline=cfg.model.baseline,
+            instructions=selected,
+        )
+    return selected, baseline_plan
+
+
 def prepare_answers(
     cfg,
     data: CompletionData,
@@ -246,6 +286,19 @@ def prepare_answers(
     return answers
 
 
+def prepare_baseline_answers(
+    cfg: RunConfig,
+    data: CompletionData,
+    instructions: pd.DataFrame,
+    baseline_plan: BaselinePlan,
+) -> Iterator[tuple[str, pd.DataFrame]]:
+    """Yield each baseline's name and answers for its assigned instruction IDs."""
+    assignments = baseline_plan.aligned_to(instructions.index)
+    for model in baseline_plan.unique_models:
+        ids = assignments.index[(assignments == model).to_numpy()]
+        yield model, prepare_answers(cfg, data, instructions.loc[ids], model, role="B")
+
+
 def assemble_comparisons(
     instructions: pd.DataFrame, answers_a: pd.DataFrame, answers_b: pd.DataFrame
 ) -> pd.DataFrame:
@@ -276,19 +329,17 @@ def prepare_comparisons(
     generation = cfg.resolved_task.spec.protocol.generation
     provided_messages = generation.mode == "provided_messages"
 
-    baseline = baseline_plan.aligned_to(instructions.index)
     a = (
         answers
         if answers is not None
         else prepare_answers(cfg, data, instructions, cfg.model.name, role="A")
     )
-    frames = []
-    for model in baseline_plan.unique_models:
-        ids = baseline.index[baseline == model]
-        b = prepare_answers(cfg, data, instructions.loc[ids], model, role="B")
-        frames.append(assemble_comparisons(instructions.loc[ids], a.loc[ids], b))
+    frames = [
+        assemble_comparisons(instructions.loc[b.index], a.loc[b.index], b)
+        for _, b in prepare_baseline_answers(cfg, data, instructions, baseline_plan)
+    ]
     frame = pd.concat(frames)
-    if baseline.index.is_unique:
+    if frame.index.is_unique:
         frame = frame.loc[instructions.index]
         source_ids = pd.Series(frame.index, index=frame.index)
     else:

@@ -70,6 +70,10 @@ uv run judgearena \
 
 The judge compares candidate answers with sampled opponents. Frozen Elo fits reference ratings from the arena’s supplied preferences, then rates the candidate against those fixed opponents. The example requests both win rate and Elo because the metrics list replaces the task’s defaults.
 
+Reference battles may carry both a supplied `reference_pref` and a judge’s `pref`. The Bradley–Terry metric reads `parameters.reference_pref_col` (default `reference_pref`) for reference rows. Candidate comparisons use the candidate judge’s outcomes. To annotate historical pairs as part of a run, set `protocol.judge.annotate_references: true`. Selecting a metric column alone makes no judge requests.
+
+With frozen Elo, `breakdown_by: [lang]` fits the opponents separately for each language. Both candidate and reference battles need a `lang` column. To compare groups on a common scale, list those fields in the metric’s `parameters.pooled_reference_breakdowns`. For example, `[judge]` uses the full reference pool for each judge.
+
 Set the Bradley–Terry metric parameter `soft` to `false` for hard win/loss/tie labels. For score-pair judges, `protocol.judge.preference_temperature` controls how score differences become preferences. To fit the temperature against reference labels, set `protocol.judge.calibrate_temperature` to `true` and use `protocol.judge.calibration_size` to limit the extra judging requests.
 
 Ratings depend on the reference pool and evaluation settings. Compare runs using the same data revision, judge, prompt and sampling settings.

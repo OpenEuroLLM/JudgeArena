@@ -226,9 +226,12 @@ groups. A total `run.sampling.limit` applies afterward and can reduce
 group coverage. Omit that total limit to retain each group’s quota. To draw a random sample instead, use `sampling: {method: random, limit: 100}` under `run`.
 
 Language filters select candidate battles. Overall reference ratings use the full task reference pool; a language breakdown uses references from that language.
-Metrics receive judged rows. A metric that also needs reference labels can declare a `reference_battles` keyword argument.
+Metrics receive judged rows. A metric that also needs reference labels can declare a `reference_battles` keyword argument. Both tables are listed separately in `results.json` for graph runs.
 
-Set preference conversion and calibration under `protocol.judge`. The report includes ratings and bootstrap results. Use `judgearena.artifacts.read_metric_data` to reopen saved outcomes or annotations.
+Set preference conversion and calibration under `protocol.judge`.
+The report includes ratings and bootstrap intervals. To score saved rows again, pass
+the report’s `artifacts.metric_data` path to `judgearena.artifacts.read_metric_data`
+relative to the run directory.
 
 ## Multi-turn pairwise judging
 

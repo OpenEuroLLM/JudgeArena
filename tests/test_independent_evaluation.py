@@ -226,12 +226,16 @@ def test_independent_evaluation_reuses_answers_and_preserves_results(
         else:
             pd.testing.assert_frame_equal(first, annotations)
             assert metadata["usage"]["total"]["requests"] == 0
-        report = json.loads(next((tmp_path / run).rglob("results-*.json")).read_text())
-        folder = next((tmp_path / run).rglob("answers.parquet")).parent
-        answers = read_metric_data(folder / "answers.parquet")
+        manifest = next((tmp_path / run).rglob("results.json"))
+        report = json.loads(manifest.read_text())
+        assert not (manifest.parent / "evaluation.json").exists()
+        assert manifest.name not in report["files"]
+        artifacts = report["artifacts"]
+        answers = read_metric_data(manifest.parent / artifacts["answers"])
         assert set(answers.instruction_index) == {"saved", 1}
+        artifact = artifacts["metric_data"]
         rescored = build_metric("mean_score").calculate(
-            read_metric_data(folder / "annotations.parquet")
+            read_metric_data(manifest.parent / artifact)
         )
         assert rescored == report["metrics"]["mean_score"]
         assert rescored["criteria"]["clarity"]["score"] == 0.6
@@ -288,7 +292,7 @@ def test_independent_evaluation_reuses_answers_and_preserves_results(
         )
     )
     assert scored.score.tolist() == [8, 8]
-    report = json.loads(next(score_dir.rglob("results-*.json")).read_text())
+    report = json.loads(next(score_dir.rglob("results.json")).read_text())
     assert report["metrics"]["wildbench_score"]["score"] == 6
 
 
@@ -574,6 +578,12 @@ def test_saved_run_replays_prompt_snapshot_after_original_changes(
     data = CompletionData(pd.DataFrame({"instruction": ["Q"]}))
     first = run_benchmark(cfg, data=data)
     saved = next((tmp_path / "results").rglob("config.yaml"))
+    manifest = json.loads((saved.parent / "results.json").read_text())
+    assert all(
+        str(path.relative_to(saved.parent)) in manifest["files"]
+        for path in (saved.parent / "prompts").rglob("*")
+        if path.is_file()
+    )
     user.unlink()
     system.unlink()
     criteria.unlink()
@@ -730,7 +740,7 @@ def test_public_api_runs_file_components_and_replays(
     assert fresh.score.tolist() == [8]
     import json
 
-    report = json.loads(next(tmp_path.rglob("results-*.json")).read_text())
+    report = json.loads(next(tmp_path.rglob("results.json")).read_text())
     assert next(iter(report["metrics"].values()))["score"] == 8
 
     from judgearena.config import load_config
@@ -820,9 +830,7 @@ assert run_benchmark(load_config(sys.argv[1])).score.tolist() == [8]
         text=True,
     )
 
-    reports = [
-        json.loads(path.read_text()) for path in tmp_path.rglob("results-*.json")
-    ]
+    reports = [json.loads(path.read_text()) for path in tmp_path.rglob("results.json")]
     assert len(reports) == 3
     assert all(report["metrics"] == reports[0]["metrics"] for report in reports)
     assert all(

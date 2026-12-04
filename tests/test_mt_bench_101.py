@@ -217,10 +217,22 @@ def test_mt_bench_101_min_dialogue_and_pairwise():
         )
     )
     pairwise = score_outcomes(pairwise_turns, minimum_by=("dialogue_uid", "task"))
-    absolute_scores = build_metric(
-        "absolute_score", parameters={"macro_by": "task"}
-    ).calculate(pairwise)
+    metric = build_metric("absolute_score", parameters={"macro_by": "task"})
+    absolute_scores = metric.calculate(pairwise)
     assert absolute_scores["model_A_score"] == pytest.approx(3.0)
+    canonical = pairwise.drop(columns=["score_A", "score_B"]).assign(
+        swapped=[False, True, False],
+        model_a=["a", "candidate", "reference"],
+        model_b=["b", "reference", "candidate"],
+        evaluation_model=[None, "candidate", "candidate"],
+        parsed=[
+            {"scores": {"A": row.score_B, "B": row.score_A}}
+            if index
+            else {"scores": {"A": row.score_A, "B": row.score_B}}
+            for index, row in enumerate(pairwise.itertuples())
+        ],
+    )
+    assert metric.calculate(canonical) == absolute_scores
     assert len(pairwise) == 3
     assert pairwise["score_A"].iloc[:2].tolist() == [2.0, 4.0]
     assert pairwise["score_B"].tolist() == [1.0, 6.0, 5.0]
@@ -316,7 +328,7 @@ def test_run_mt_bench_101_dummy_reuses_cache(tmp_path, monkeypatch, with_preload
     task = get_packaged_task("mt-bench-101")
     prefs = run_evaluation(cfg, task)
     assert prefs.tolist() == pytest.approx([0.5])
-    report = json.loads(next(tmp_path.glob("*/results-*.json")).read_text())
+    report = json.loads(next(tmp_path.glob("*/results.json")).read_text())
     variants = report["metadata"]["judge_prompts"]
     assert len(variants) == 1
     assert variants[0]["judge_parser"] == "mt-bench-101-score"

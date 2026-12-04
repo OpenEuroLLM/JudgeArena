@@ -11,10 +11,7 @@ import judgearena.benchmarks.evaluation as pairwise_runner
 import judgearena.benchmarks.pairwise.calibration as elo_calibration
 import judgearena.benchmarks.pairwise.comparisons as preparation
 import judgearena.models as models
-from judgearena.benchmarks.elo.rating import (
-    arena_anchor_battles,
-    fit_bradley_terry,
-)
+from judgearena.benchmarks.elo.rating import fit_bradley_terry
 from judgearena.benchmarks.elo.scoring import BradleyTerryMetric
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.cache.sqlite import JudgementCache
@@ -162,7 +159,7 @@ def test_bradley_terry_metric_reports_anchor_and_bootstrap_results():
             "model_b": ["anchor-b", "anchor-a", "anchor-a", "candidate"],
             "pref": [0.0, 1.0, 0.2, 0.8],
             "pref_hard": [0.0, 1.0, 0.0, 1.0],
-            "reference_pref": [0.0, 1.0, None, None],
+            "reference_pref": [0.0, 0.5, None, None],
             "evaluation_model": [None, None, "candidate", "candidate"],
         },
         index=[0, 1, 0, 1],
@@ -264,9 +261,11 @@ def test_run_elo_without_bradley_terry_skips_rating_artifacts(tmp_path):
     assert set(result["metrics"]) == {"pairwise_win_rate"}
     # Graph runs use the same saved-answer and evaluation artifacts as other tasks.
     assert len(pd.read_parquet(next(tmp_path.rglob("answers.parquet")))) == 10
-    folder = next(tmp_path.rglob("answers.parquet")).parent
-    metadata = json.loads((folder / "run-metadata.v1.json").read_text())
-    assert all((folder / item["path"]).is_file() for item in metadata["artifacts"])
+    manifest = next(tmp_path.rglob("results.json"))
+    metadata = json.loads((manifest.parent / "run-metadata.v1.json").read_text())
+    assert all(
+        (manifest.parent / item["path"]).is_file() for item in metadata["artifacts"]
+    )
     assert not list(tmp_path.rglob("bootstrap_ratings.csv"))
     assert not list(tmp_path.rglob("elo_ratings.json"))
     log_text = next(tmp_path.rglob("run-*.log")).read_text()
@@ -402,30 +401,6 @@ def test_run_elo_keeps_battles_with_repeated_question_ids(tmp_path, synthetic_ar
     assert battles["question_id"].tolist() == ["q0", "q0", "q2"] * 2
 
 
-def test_arena_anchor_battles_filters_and_preserves_index():
-    # Anchors are rebuilt on recompute, so this primitive must drop under-
-    # represented models (< 500 battles), retain reference labels, and preserve the
-    # arena row labels (calibration looks up conversations via df_arena_all.loc[i]).
-    n = 500
-    df_all = pd.DataFrame(
-        {
-            "model_a": ["x"] * n + ["rare"],
-            "model_b": ["y"] * n + ["x"],
-            "reference_pref": [0.0, 1.0] * (n // 2) + [0.0],
-            "source": "human",
-            "conversation_a": [["q"]] * (n + 1),  # extra column must be ignored
-        },
-        index=range(1000, 1000 + n + 1),
-    )
-    out = arena_anchor_battles(df_all)
-
-    # x, y have >= 500 battles -> kept; 'rare' (1 battle) -> its row dropped
-    assert set(out["model_a"]) | set(out["model_b"]) == {"x", "y"}
-    assert list(out.index) == list(range(1000, 1000 + n))  # labels preserved, rare gone
-    assert out["reference_pref"].equals(out["pref"])
-    assert out.loc[1000, "pref"] == 0.0 and out.loc[1001, "pref"] == 1.0
-
-
 @pytest.mark.parametrize(
     "task, languages", [("elo-lmarena-140k-en", None), ("elo-lmarena-140k", ["en"])]
 )
@@ -445,6 +420,10 @@ def test_elo_language_variant_resolves_and_filters(
 
 @pytest.mark.parametrize("swap_mode", ["fixed", "both"])
 def test_run_elo_calibration_reuses_judge_and_cache(monkeypatch, tmp_path, swap_mode):
+    from unittest.mock import Mock
+
+    finish = Mock(wraps=pairwise_runner.finish_evaluation)
+    monkeypatch.setattr(pairwise_runner, "finish_evaluation", finish)
     captured = {}
     loaded_models = []
 
@@ -510,10 +489,13 @@ def test_run_elo_calibration_reuses_judge_and_cache(monkeypatch, tmp_path, swap_
     cfg.run.result_folder = str(tmp_path / "replay")
     replay = run_graph_evaluation(cfg)
     assert _pairwise_metric(replay) == _pairwise_metric(result)
+    assert finish.call_count == 2  # One finalization per live/replay run.
     replay_dir = Path(replay["result_path"]).parent
     pd.testing.assert_frame_equal(
         battles, pd.read_parquet(replay_dir / "outcomes.parquet")
     )
+    manifest = json.loads((replay_dir / "results.json").read_text())
+    assert "outcomes.parquet" in manifest["files"]
     assert not (replay_dir / "battles.parquet").exists()
 
 
@@ -837,12 +819,14 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
         ),
     )
     first = run_benchmark(cfg, data=data, output_dir=tmp_path / "first")
-    report = json.loads(first.read_text())
+    manifest = json.loads(first.read_text())
+    artifacts = manifest["artifacts"]
+    report = manifest
     assert report["report_type"] == "ComparisonReport"
     assert report["task"] == "elo-comparia"
     assert report["metrics"]["count_rows"] == {"count": 6}
-    judgments = read_metric_data(first.parent / "outcomes.parquet")
-    references = read_metric_data(first.parent / "reference-battles.parquet")
+    judgments = read_metric_data(first.parent / artifacts["metric_data"])
+    references = read_metric_data(first.parent / artifacts["reference_battles"])
     assert len(judgments) == 6 and len(references) == 30
     assert {"pref", "pref_hard", "completion_a"}.isdisjoint(references)
     assert references.reference_pref.notna().all()
@@ -855,7 +839,11 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
     assert "winner" not in pd.read_parquet(first.parent / "annotations.parquet")
     metric = {
         "metric": "bradley_terry",
-        "parameters": {"soft": False, "fit_mode": "frozen"},
+        "parameters": {
+            "soft": False,
+            "fit_mode": "frozen",
+            "pooled_reference_breakdowns": ["judge"],
+        },
         "breakdown_by": ["lang", "judge"],
     }
     saved = build_run_config(
@@ -905,14 +893,14 @@ def test_supplied_panel_reuses_one_answer_for_two_fixed_opponents(
     cfg = _default_args(result_folder=str(tmp_path), store_root=str(tmp_path / "cache"))
 
     def evaluate(folder):
-        report = pairwise_runner.run_evaluation(
+        manifest = pairwise_runner.run_evaluation(
             cfg, data=data, opponent_panel=panel, output_dir=folder
         )
-        return json.loads(report.read_text())
+        return json.loads(manifest.read_text())
 
     live = tmp_path / "live"
     saved = evaluate(live)
-    outcomes = pd.read_parquet(live / "outcomes.parquet")
+    outcomes = pd.read_parquet(live / saved["artifacts"]["metric_data"])
     assert set(saved["metrics"]["bradley_terry"]["reference_ratings"]) == set(
         ARENA_MODELS
     )
@@ -933,5 +921,37 @@ def test_supplied_panel_reuses_one_answer_for_two_fixed_opponents(
     assert replay["metrics"] == saved["metrics"]
     pd.testing.assert_frame_equal(
         outcomes,
-        pd.read_parquet(tmp_path / "replay" / "outcomes.parquet"),
+        pd.read_parquet(tmp_path / "replay" / replay["artifacts"]["metric_data"]),
     )
+
+
+def test_reference_annotation_keeps_physical_battles_across_turns_and_orders(tmp_path):
+    from judgearena.benchmarks.pairwise.judging import prepare_recorded_references
+
+    cfg = _default_args(result_folder=str(tmp_path), swap_mode="both")
+    values = cfg.model_dump(exclude={"resolved_task"})
+    values["protocol"]["judge"].update(annotate_references=True, turns=[2])
+    cfg = RunConfig(**values)
+    battles = normalize_battles(_arena_df(2), "ComparIA").battles.copy()
+    battles.index = [17, 3]
+    for slot in ("a", "b"):
+        key = f"messages_{slot}"
+        battles[key] = [
+            _make_conversation(prompt, answer)
+            for prompt, answer in zip(
+                battles.instruction, battles[f"completion_{slot}"], strict=True
+            )
+        ]
+        battles.at[3, key] = battles.at[3, key] + _make_conversation(
+            "One more question", f"Another answer {slot}"
+        )
+    battles["reference_pref"] = [0.75, 1.0]
+    references, annotations, outcomes = prepare_recorded_references(cfg, battles)
+    pd.testing.assert_frame_equal(references[battles.columns], battles)
+    assert pd.isna(references.at[17, "pref"])
+    assert set(annotations.orientation) == {"direct", "reversed"}
+    assert annotations.battle_id.tolist() == [battles.at[3, "battle_id"]] * 2
+    assert annotations.pref.min() < 0.5 < annotations.pref.max()
+    assert references.at[3, "pref"] == pytest.approx(0.5)
+    assert outcomes.pref.tolist() == pytest.approx(annotations.pref.tolist())
+    assert outcomes.reference_pref.tolist() == [1.0, 1.0]

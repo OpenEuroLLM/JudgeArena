@@ -21,10 +21,10 @@ BOOTSTRAP_SEED = 0
 CONFIDENCE_LEVEL = 0.95
 
 
-def _preferences(battles: pd.DataFrame, column: str = "pref") -> pd.Series:
-    if column not in battles:
-        raise ValueError(f"Pairwise metrics require a {column!r} column.")
-    return preference_values(battles[column])
+def _preferences(battles: pd.DataFrame) -> pd.Series:
+    if "pref" not in battles:
+        raise ValueError("Pairwise metrics require a 'pref' column.")
+    return preference_values(battles["pref"])
 
 
 def _format_winrate(value: object) -> str:
@@ -38,8 +38,7 @@ class PairwiseWinRateMetric:
     """Configured candidate win-rate calculation."""
 
     def calculate(self, battles: pd.DataFrame) -> dict[str, object]:
-        frame = _pairwise_view(battles)
-        preferences = _preferences(frame)
+        preferences = _preferences(_pairwise_view(battles))
         return compute_pref_summary(preferences).to_dict()
 
     @staticmethod
@@ -276,9 +275,29 @@ class AbsoluteScoreMetric:
     macro_by: str | None = None
 
     def calculate(self, battles: pd.DataFrame) -> dict[str, object]:
-        scores = battles[["score_A", "score_B"]]
+        if {"score_A", "score_B"} <= set(battles):
+            scores = battles[["score_A", "score_B"]]
+        else:
+            scores = pd.DataFrame(
+                [
+                    parsed.get("scores", {}) if isinstance(parsed, dict) else {}
+                    for parsed in battles["parsed"]
+                ],
+                index=battles.index,
+            ).reindex(columns=["A", "B"])
+            swapped = battles.get(
+                "swapped", pd.Series(False, index=battles.index)
+            ).fillna(False)
+            if {"evaluation_model", "model_b"} <= set(battles):
+                candidate_in_b = battles.evaluation_model.notna() & battles.model_b.eq(
+                    battles.evaluation_model
+                )
+                swapped = swapped ^ candidate_in_b.fillna(False)
+            scores.loc[swapped, ["A", "B"]] = scores.loc[swapped, ["B", "A"]].to_numpy()
+            scores = scores.rename(columns={"A": "score_A", "B": "score_B"})
+        num_scored = scores.notna().sum()
         if self.macro_by is not None:
-            scores = battles.groupby(self.macro_by)[["score_A", "score_B"]].mean()
+            scores = scores.groupby(battles[self.macro_by]).mean()
         means = scores.mean()
         return {
             "model_A_score": float(means["score_A"])
@@ -288,8 +307,8 @@ class AbsoluteScoreMetric:
             if pd.notna(means["score_B"])
             else None,
             "num_comparisons": len(battles),
-            "num_scored_A": int(battles["score_A"].notna().sum()),
-            "num_scored_B": int(battles["score_B"].notna().sum()),
+            "num_scored_A": int(num_scored["score_A"]),
+            "num_scored_B": int(num_scored["score_B"]),
         }
 
     @staticmethod
