@@ -326,3 +326,23 @@ def test_reference_fits_require_strong_connectivity_only_for_historical_outcomes
     assert result["reference_ratings"] == {"a": 1000.0, "b": 1000.0}
     if mode == "frozen":
         assert result["rating"] == float("inf")
+
+
+def test_reference_bootstrap_requires_connected_draws_with_every_model(monkeypatch):
+    from judgearena.benchmarks.elo import rating
+
+    battles = pd.DataFrame(
+        {
+            "model_a": ["a", "b", "b"],
+            "model_b": ["b", "c", "c"],
+            "reference_pref": [0.5, 0, 1],
+            "group": [0, 1, 2],
+        }
+    )
+    draws = [[0, 1, 2]] * 9 + [[0, 0, 0]]  # Last draw omits c.
+    monkeypatch.setattr(rating, "resample_clusters", lambda *_: draws)
+    kwargs = dict(baseline="a", bootstraps=10, seed=0, group_col="group")
+    assert len(rating.reference_intervals(battles, **kwargs)) == 9
+    draws[0] = [0, 1, 1]  # All models present, but c never wins.
+    with pytest.raises(ValueError, match="Too many disconnected"):
+        rating.reference_intervals(battles, **kwargs)

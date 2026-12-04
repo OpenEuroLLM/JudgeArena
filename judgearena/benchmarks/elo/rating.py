@@ -10,8 +10,6 @@ from scipy.sparse.csgraph import connected_components
 from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
 
-from judgearena.battles import has_support
-
 
 def resample_clusters(clusters, n, rng):
     """Yield row positions for ``n`` bootstrap draws of whole clusters."""
@@ -76,7 +74,7 @@ def fit_reference_ratings(
 ) -> dict[str, float]:
     """Fit the reference scale from the selected hard or soft preferences."""
     labeled = battles.dropna(subset=[pref_col])
-    if labeled.empty or len(_largest_component(labeled, pref_col)) != len(labeled):
+    if not _strongly_connected(labeled, pref_col):
         raise ValueError(
             "Reference win graph is disconnected. A finite scale requires a strongly "
             "connected graph, with a directed path of wins between every pair of models."
@@ -170,45 +168,18 @@ def fit_frozen_rating(
     }
 
 
-def _largest_component(frame: pd.DataFrame, pref_col: str | None) -> pd.DataFrame:
-    """Keep comparisons among the largest strongly connected set of models."""
-    names = sorted(set(frame.model_a) | set(frame.model_b))
-    lookup = {name: i for i, name in enumerate(names)}
-    a, b = frame.model_a.map(lookup), frame.model_b.map(lookup)
-    if pref_col is None:
-        src, dst = a, b
-    else:
-        y = frame[pref_col]
-        src = np.r_[a[y < 1], b[y > 0]]
-        dst = np.r_[b[y < 1], a[y > 0]]
-    graph = coo_matrix(
-        (np.ones(len(src)), (src, dst)), shape=(len(names), len(names))
-    ).tocsr()
-    _, labels = connected_components(
-        graph, directed=pref_col is not None, connection="strong"
-    )
-    largest = np.bincount(labels).argmax()
-    keep = {name for name, label in zip(names, labels, strict=True) if label == largest}
-    return frame.loc[frame.model_a.isin(keep) & frame.model_b.isin(keep)]
-
-
-def reference_pool(
-    frame: pd.DataFrame, minimum: int, *, pref_col: str | None = "reference_pref"
-) -> pd.DataFrame:
-    """Return rows of the supported, strongly connected model_a/model_b graph.
-
-    pref_col sets win directions, or None checks undirected topology.
-    Repeatedly drop models below minimum
-    comparisons and keep the largest strongly connected component.
-    """
-    while not frame.empty:
-        before = len(frame)
-        frame = frame.loc[has_support(frame, minimum)]
-        if not frame.empty:
-            frame = _largest_component(frame, pref_col)
-        if len(frame) == before:
-            return frame.copy()
-    raise ValueError("No supported connected reference graph remains")
+def _strongly_connected(frame: pd.DataFrame, pref_col: str) -> bool:
+    """Check for a directed path of wins between every pair of models."""
+    names = pd.Index(pd.unique(pd.concat([frame.model_a, frame.model_b])))
+    a = names.get_indexer(frame.model_a)
+    b = names.get_indexer(frame.model_b)
+    # Ties and fractional preferences give both models a win edge.
+    a_wins = (frame[pref_col] < 1).to_numpy(dtype=bool, na_value=False)
+    b_wins = (frame[pref_col] > 0).to_numpy(dtype=bool, na_value=False)
+    src = np.r_[a[a_wins], b[b_wins]]
+    dst = np.r_[b[a_wins], a[b_wins]]
+    graph = coo_matrix((np.ones(len(src)), (src, dst)), shape=(len(names), len(names)))
+    return connected_components(graph, connection="strong", return_labels=False) == 1
 
 
 def reference_intervals(
@@ -232,14 +203,9 @@ def reference_intervals(
     samples = []
     for positions in resample_clusters(clusters, bootstraps, rng):
         sample = scoring.iloc[positions]
-        try:
-            connected = reference_pool(sample, 1, pref_col=pref_col)
-        except ValueError:
+        if (set(sample.model_a) | set(sample.model_b)) != models:
             continue
-        if (
-            len(connected) != len(sample)
-            or (set(sample.model_a) | set(sample.model_b)) != models
-        ):
+        if not _strongly_connected(sample, pref_col):
             continue
         samples.append(
             fit_bradley_terry(sample, pref_col=pref_col, baseline_model=baseline)
