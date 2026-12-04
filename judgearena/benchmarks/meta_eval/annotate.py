@@ -4,15 +4,9 @@ from __future__ import annotations
 
 import pandas as pd
 
-from judgearena.benchmarks.pairwise.comparisons import conversation_comparisons
-
-
-def prepare_reference_comparisons(sample: pd.DataFrame, *, turns=None) -> pd.DataFrame:
-    """Use physical battle IDs for judging normalized reference comparisons."""
-    comparisons = sample.set_index("battle_id", drop=False).assign(
-        instruction_id=sample["battle_id"].to_numpy(), cache_orientation="direct"
-    )
-    return conversation_comparisons(comparisons, turns)
+from judgearena.benchmarks.pairwise.comparisons import (
+    prepare_reference_comparisons as prepare_reference_comparisons,
+)
 
 
 def reference_scoring_battles(

@@ -9,6 +9,7 @@ import judgearena.config as config_module
 from judgearena import cli as cli_module
 from judgearena.benchmarks import execution as execution_module
 from judgearena.config import (
+    PreparationConfig,
     RunConfig,
     build_run_config,
     dump_config,
@@ -447,6 +448,34 @@ def test_generate_requires_model_path():
     data["model"] = {"baseline": "Dummy/b"}  # no path
     with pytest.raises(ValidationError):
         RunConfig(**data)
+
+
+def test_frozen_judge_keeps_release_engine_and_template_on_replay(tmp_path):
+    release = PreparationConfig(
+        task="alpaca-eval",
+        model={
+            "engine_kwargs": {"tensor_parallel_size": 2},
+            "chat_template": "original",
+        },
+        judge={"model": "VLLM/judge"},
+    )
+    expected = release.judge_model_kwargs()
+    assert (
+        expected["tensor_parallel_size"] == 2
+        and expected["chat_template"] == "original"
+    )
+    submitted = RunConfig(
+        task=release.task,
+        model={
+            "name": "candidate",
+            "engine_kwargs": {"tensor_parallel_size": 4, "gpu_memory_utilization": 0.4},
+            "chat_template": "candidate template",
+        },
+        judge=release.frozen_judge(),
+    )
+    path = tmp_path / "run.yaml"
+    dump_config(submitted, path)
+    assert load_config(path).judge_model_kwargs() == expected
 
 
 def test_load_config_from_yaml(tmp_path):

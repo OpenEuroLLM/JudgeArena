@@ -7,7 +7,7 @@ import os
 from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal, overload
+from typing import Any, ClassVar, Literal, overload
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -109,8 +109,8 @@ def _merge_overrides(defaults: dict, overrides: dict, path: tuple = ()) -> dict:
     return merged
 
 
-class ModelArgs(BaseModel):
-    """The model(s) under evaluation and their generation/engine settings."""
+class CandidateModelArgs(BaseModel):
+    """Generation settings a submitted checkpoint can supply."""
 
     model_config = ConfigDict(protected_namespaces=(), use_attribute_docstrings=True)
 
@@ -118,22 +118,6 @@ class ModelArgs(BaseModel):
     """Model under evaluation, formatted as ``{backend}/{model path}`` (e.g.
     ``VLLM/Qwen/Qwen2.5-0.5B-Instruct``). For elo tasks this is the single
     model rated against arena opponents."""
-
-    baseline: str | list[str] | None = None
-    """Compare each selected prompt against these model IDs. Omit to use the task default."""
-
-    @field_validator("baseline")
-    @classmethod
-    def _validate_baseline(cls, value):
-        if value is not None:
-            opponents = [value] if isinstance(value, str) else value
-            if not opponents or any(not name.strip() for name in opponents):
-                raise ValueError("model.baseline requires non-empty model IDs.")
-            if len(opponents) == 1:
-                return opponents[0]
-            if len(set(opponents)) != len(opponents):
-                raise ValueError("model.baseline contains duplicate opponents.")
-        return value
 
     max_out_tokens: int = 32768
     """Generation token budget for each evaluated-model answer (for vLLM, keep
@@ -167,6 +151,49 @@ class ModelArgs(BaseModel):
     engine_kwargs: dict = Field(default_factory=dict)
     """JSON dict of engine-specific kwargs forwarded to the backend, e.g. for
     vLLM ``{"tensor_parallel_size": 2, "gpu_memory_utilization": 0.9}``."""
+
+    def evaluated_generation_kwargs(self) -> dict[str, object]:
+        """Build the backend generation arguments recorded for the evaluated checkpoint."""
+        kwargs: dict[str, object] = dict(self.engine_kwargs)
+        if self.sampling_kwargs:
+            kwargs["sampling_kwargs"] = self.sampling_kwargs
+        kwargs.update(
+            _drop_none(
+                {
+                    "max_tokens": self.max_out_tokens,
+                    "max_model_len": self.max_model_len,
+                    "chat_template": self.chat_template,
+                    "temperature": self.temperature,
+                    "top_p": self.top_p,
+                    "top_k": self.top_k,
+                    "seed": self.seed,
+                }
+            )
+        )
+        return kwargs
+
+
+class ModelArgs(CandidateModelArgs):
+    """Candidate and optional baseline settings for an evaluation."""
+
+    baseline: str | list[str] | None = None
+    """Compare each selected prompt against these model IDs. Omit to use the task default."""
+
+    @field_validator("baseline")
+    @classmethod
+    def _validate_baseline(
+        cls, value: str | list[str] | None
+    ) -> str | list[str] | None:
+        """Return one model ID or a list of distinct baseline IDs."""
+        if value is not None:
+            opponents = [value] if isinstance(value, str) else value
+            if not opponents or any(not name.strip() for name in opponents):
+                raise ValueError("model.baseline requires non-empty model IDs.")
+            if len(opponents) == 1:
+                return opponents[0]
+            if len(set(opponents)) != len(opponents):
+                raise ValueError("model.baseline contains duplicate opponents.")
+        return value
 
     baseline_max_out_tokens: int | None = None
     """Generation token budget for the baseline/opponent model. Unset inherits
@@ -202,26 +229,6 @@ class ModelArgs(BaseModel):
     baseline_engine_kwargs: dict | None = None
     """JSON dict of engine-specific kwargs for the baseline/opponent model.
     Unset inherits ``model.engine_kwargs``."""
-
-    def evaluated_generation_kwargs(self) -> dict[str, object]:
-        """Kwargs for model A / the evaluated model."""
-        kwargs: dict[str, object] = dict(self.engine_kwargs)
-        if self.sampling_kwargs:
-            kwargs["sampling_kwargs"] = self.sampling_kwargs
-        kwargs.update(
-            _drop_none(
-                {
-                    "max_tokens": self.max_out_tokens,
-                    "max_model_len": self.max_model_len,
-                    "chat_template": self.chat_template,
-                    "temperature": self.temperature,
-                    "top_p": self.top_p,
-                    "top_k": self.top_k,
-                    "seed": self.seed,
-                }
-            )
-        )
-        return kwargs
 
     def baseline_generation_kwargs(self) -> dict[str, object]:
         """Kwargs for model B / the baseline model."""
@@ -323,6 +330,9 @@ class JudgeArgs(BaseModel):
     engine_kwargs: dict = Field(default_factory=dict)
     """JSON dict of engine kwargs applied to the judge model only (overrides
     ``model.engine_kwargs`` for the judge)."""
+
+    inherit_model_settings: bool = True
+    """Allow shared engine settings and the model's chat template to apply to the judge."""
 
     swap_mode: Literal["fixed", "both", "random"] = "fixed"
     """Position-bias handling. ``fixed``: a single A-B judge pass. ``both``:
@@ -464,6 +474,8 @@ class RunArgs(BaseModel):
 
 
 class RunConfig(BaseSettings):
+    _require_submission: ClassVar[bool] = True
+
     model_config = SettingsConfigDict(
         protected_namespaces=(),
         nested_model_default_partial_update=True,
@@ -664,7 +676,8 @@ class RunConfig(BaseSettings):
 
         is_meta_eval = isinstance(protocol, MetaEvalProtocol)
         if self.stage == "evaluate" and self.judge.model is None:
-            raise ValueError("judge.model is required for evaluation.")
+            if self._require_submission or not is_meta_eval:
+                raise ValueError("judge.model is required for evaluation.")
         if self.meta_eval is not None and not is_meta_eval:
             raise ValueError(
                 "meta_eval config is only valid for meta-evaluation tasks."
@@ -696,7 +709,7 @@ class RunConfig(BaseSettings):
                     "meta-evaluation tasks."
                 )
         else:
-            if self.model.name is None:
+            if self._require_submission and self.model.name is None:
                 raise ValueError("model.name is required.")
             if isinstance(protocol, SingleAnswerProtocol):
                 if self.model.baseline is not None or self.judge.swap_mode != "fixed":
@@ -723,13 +736,14 @@ class RunConfig(BaseSettings):
     def judge_engine_kwargs(self) -> dict[str, object]:
         """Resolve engine inheritance and defaults for this task's judge."""
         assert self.resolved_task is not None
+        shared = self.model.engine_kwargs if self.judge.inherit_model_settings else {}
         if not getattr(
             self.resolved_task.spec.protocol.judge, "use_default_engine_kwargs", True
         ):
-            return {**self.model.engine_kwargs, **self.judge.engine_kwargs}
+            return {**shared, **self.judge.engine_kwargs}
         return build_default_judge_model_kwargs(
             self.judge.model,
-            self.model.engine_kwargs,
+            shared,
             judge_engine_kwargs_override=self.judge.engine_kwargs,
         )
 
@@ -737,7 +751,19 @@ class RunConfig(BaseSettings):
         """Effective judge settings for prompt validation and model construction."""
         return self.judge.model_kwargs(
             base_engine_kwargs=self.judge_engine_kwargs(),
-            fallback_chat_template=self.model.chat_template,
+            fallback_chat_template=self.model.chat_template
+            if self.judge.inherit_model_settings
+            else None,
+        )
+
+    def frozen_judge(self) -> JudgeArgs:
+        """Bind inherited judge settings before substituting a different candidate."""
+        return self.judge.model_copy(
+            update={
+                "inherit_model_settings": False,
+                "engine_kwargs": self.judge_engine_kwargs(),
+                "chat_template": self.judge_model_kwargs().get("chat_template"),
+            }
         )
 
     @property
@@ -791,6 +817,37 @@ class RunConfig(BaseSettings):
             settings_cls=settings_cls,
         )
         return (InitSettingsSource(settings_cls, values),)
+
+
+class PreparationConfig(RunConfig):
+    """Validate a benchmark before its candidate model or submitted judge is known."""
+
+    _require_submission = False
+
+    def for_submission(
+        self,
+        candidate: CandidateModelArgs,
+        *,
+        stage: RunStage = "evaluate",
+        answers: str | Path | None = None,
+    ) -> RunConfig:
+        """Use the submitted checkpoint as the judge for meta-evaluation or as the answer model otherwise."""
+        values = self.model_dump()
+        settings = candidate.model_dump(exclude_unset=True)
+        if self.meta_eval is not None:
+            if answers is not None:
+                raise ValueError(
+                    "Meta-evaluation judges the release's existing answers"
+                )
+            settings["model"] = settings.pop("name")
+            values["judge"].update(settings)
+        else:
+            values["judge"] = self.frozen_judge().model_dump()
+            baselines = self.model.model_dump(
+                exclude=set(CandidateModelArgs.model_fields)
+            )
+            values["model"] = {**baselines, **settings}
+        return RunConfig(**{**values, "stage": stage, "answers": answers})
 
 
 def resolve_cli_config(
