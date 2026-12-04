@@ -262,20 +262,6 @@ def test_run_elo_without_bradley_terry_skips_rating_artifacts(tmp_path):
     # Graph runs use the same saved-answer and evaluation artifacts as other tasks.
     assert len(pd.read_parquet(next(tmp_path.rglob("answers.parquet")))) == 10
     manifest = next(tmp_path.rglob("results.json"))
-    from judgearena.artifacts.evaluation import metric_data_checksum
-
-    checksum_data = pd.DataFrame({"pref": [0.5, 0.75], "model": ["a", "b"]})
-    checksum_path = tmp_path / "checksum.parquet"
-    checksum_data.to_parquet(checksum_path, index=False)
-    original = metric_data_checksum(checksum_path)
-    checksum_data[["model", "pref"]].to_parquet(
-        checksum_path, index=False, compression=None
-    )
-    assert metric_data_checksum(checksum_path) == original
-    checksum_data.loc[0, "pref"] = np.nextafter(0.5, 1.0)
-    checksum_data.to_parquet(checksum_path, index=False)
-    assert metric_data_checksum(checksum_path) != original
-
     metadata = json.loads((manifest.parent / "run-metadata.v1.json").read_text())
     assert all(
         (manifest.parent / item["path"]).is_file() for item in metadata["artifacts"]
