@@ -167,6 +167,7 @@ def test_bradley_terry_metric_reports_anchor_and_bootstrap_results():
     result = BradleyTerryMetric(n_bootstraps=3, baseline_model="anchor-b").calculate(
         battles, seed=17
     )
+    assert result["rating"] == result["ratings"]["candidate"]
     assert result["ratings"]["anchor-b"] == pytest.approx(1000)
     assert set(result["reference_ratings"]) == {"anchor-a", "anchor-b"}
     assert len(result["bootstrap_ratings"]) == result["n_bootstraps"] == 3
