@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from judgearena.artifacts import (
+    filenames,
     prepare_run_directory,
     run_logging,
     safe_filename,
@@ -122,9 +123,11 @@ def run_meta_eval(
     )
     judge = build_judge(cfg, default_temperature=default_temperature)
     annotations, outcomes, judgment_metadata = judge_comparisons(judge, comparisons)
-    write_annotations(annotations, result_dir / "annotations.parquet")
+    annotations_path = result_dir / filenames.ANNOTATIONS
+    battles_path = result_dir / filenames.BATTLES
+    write_annotations(annotations, annotations_path)
     metric_battles = reference_scoring_battles(top_pool, outcomes)
-    write_annotations(metric_battles, result_dir / "battles.parquet")
+    write_annotations(metric_battles, battles_path)
     metric_results = calculate_metrics(
         metric_battles,
         metrics,
@@ -160,8 +163,8 @@ def run_meta_eval(
         report,
         model=cfg.judge.model,
         artifacts={
-            "metric_data": result_dir / "battles.parquet",
-            "annotations": result_dir / "annotations.parquet",
+            "metric_data": battles_path,
+            "annotations": annotations_path,
         },
     )
     return (
