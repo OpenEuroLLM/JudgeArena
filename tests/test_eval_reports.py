@@ -262,7 +262,7 @@ def test_battle_report_save_round_trip(tmp_path):
 
 def test_comparison_report_to_dict_envelope():
     report = ComparisonReport(
-        arena="chatbot-arena",
+        task="chatbot-arena",
         judge_model="judge",
         metrics={"bradley_terry": {"ratings": {"my-model": 1000.0}}},
         num_battles=10,
@@ -272,7 +272,7 @@ def test_comparison_report_to_dict_envelope():
 
     result = report.to_dict()
     assert result == {
-        "arena": "chatbot-arena",
+        "task": "chatbot-arena",
         "judge_model": "judge",
         "metrics": {"bradley_terry": {"ratings": {"my-model": 1000.0}}},
         "num_battles": 10,

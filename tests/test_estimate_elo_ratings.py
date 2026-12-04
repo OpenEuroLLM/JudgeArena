@@ -833,7 +833,7 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
     first = run_benchmark(cfg, data=data, output_dir=tmp_path / "first")
     report = json.loads(first.read_text())
     assert report["report_type"] == "ComparisonReport"
-    assert report["arena"] == "elo-comparia"
+    assert report["task"] == "elo-comparia"
     assert report["metrics"]["count_rows"] == {"count": 6}
     judgments = read_metric_data(first.parent / "outcomes.parquet")
     references = read_metric_data(first.parent / "reference-battles.parquet")

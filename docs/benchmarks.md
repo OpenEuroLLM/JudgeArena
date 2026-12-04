@@ -76,7 +76,7 @@ Ratings depend on the reference pool and evaluation settings. Compare runs using
 
 ## Judge meta-evaluation
 
-Meta-evaluation judges existing answer pairs and compares the resulting preferences with human labels. It does not generate a new candidate's answers.
+Meta-evaluation measures how closely a judge agrees with reference labels. The `meta_eval` runner scores existing answer pairs against the supplied `reference_pref`. For binary prompt classification, use `single_answer` with a metric that compares each prediction with its reference label.
 
 ```bash
 uv run judgearena \
