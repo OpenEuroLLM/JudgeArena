@@ -111,7 +111,6 @@ _METRIC_TYPES: dict[str, type[_Metric]] = {
 
 ConfiguredMetric = tuple[MetricRequest, _Metric | Exception]
 ConfiguredMetrics = tuple[ConfiguredMetric, ...]
-MetricRuntime = Mapping[str, Mapping[str, object]]
 
 
 def register_metric[T: type[_Metric]](name: str):
@@ -206,20 +205,14 @@ def validate_metric_references(
     battles: pd.DataFrame,
     *,
     annotate_references: bool,
-    runtime_by_metric: MetricRuntime | None = None,
 ) -> ConfiguredMetrics:
     """Keep failures in the report, or stop before inference if no metric can run."""
     checked: list[ConfiguredMetric] = []
     for request, metric in metrics:
         validate = getattr(metric, "validate_references", None)
-        overrides = (runtime_by_metric or {}).get(request.name or request.metric, {})
         if validate is not None:
             try:
-                validate(
-                    battles,
-                    annotate_references=annotate_references,
-                    runtime=overrides,
-                )
+                validate(battles, annotate_references=annotate_references)
             except Exception as exc:
                 metric = exc
         checked.append((request, metric))
@@ -247,13 +240,11 @@ def calculate_metrics(
     metrics: Sequence[ConfiguredMetric],
     *,
     runtime: Mapping[str, object] | None = None,
-    runtime_by_metric: MetricRuntime | None = None,
 ) -> dict[str, dict[str, object]]:
     """Supply accepted runtime keywords and record failures without losing annotations.
 
     Only explicitly named runtime parameters are forwarded. Metrics own their
-    randomness; seed and references pass through unchanged. Per-metric inputs
-    override shared runtime values using the metric request name.
+    randomness; seed and references pass through unchanged.
     """
     runtime = runtime or {}
     calculated: dict[str, dict[str, object]] = {}
@@ -265,10 +256,7 @@ def calculate_metrics(
             parameters = signature(metric.calculate).parameters
             kwargs = {
                 key: value
-                for key, value in {
-                    **runtime,
-                    **(runtime_by_metric or {}).get(name, {}),
-                }.items()
+                for key, value in runtime.items()
                 if key in parameters
                 and parameters[key].kind
                 in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
