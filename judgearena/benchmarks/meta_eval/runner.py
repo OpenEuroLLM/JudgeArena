@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _prepare_arena_battles(data: CompletionData, *, task: str) -> pd.DataFrame:
+def _prepare_reference_battles(data: CompletionData, *, task: str) -> pd.DataFrame:
     """Select reference comparisons and retain physical battle identities."""
     if not isinstance(data, PreferenceData):
         raise MetaEvalSamplingError(
@@ -122,7 +122,7 @@ def prepare_meta_eval(
         {"lang": cfg.meta_eval.languages} if cfg.meta_eval.languages else {},
     )
     data = (data if data is not None else load_task_data(task)).select(filters)
-    battles = _prepare_arena_battles(data, task=cfg.task)
+    battles = _prepare_reference_battles(data, task=cfg.task)
     models, pool = select_top_models(battles, top_models=cfg.meta_eval.top_models)
     sample = sample_battles_per_model(
         pool,
@@ -232,7 +232,6 @@ def run_meta_eval(
     )
     report = MetaEvalReport(
         task=cfg.task,
-        arena=protocol.arena or cfg.task,
         judge_model=cfg.judge.model,
         prompt_preset=resolved_prompt.preset_name,
         languages=prepared.languages,

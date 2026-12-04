@@ -296,9 +296,7 @@ class BradleyTerryMetric:
 
         return {
             "ratings": point_ratings,
-            "rating": float(np.mean(model_rating_values))
-            if model_rating_values
-            else float("nan"),
+            "rating": point_ratings.get(evaluation_model, float("nan")),
             "rating_std": float(np.std(model_rating_values))
             if model_rating_values
             else float("nan"),

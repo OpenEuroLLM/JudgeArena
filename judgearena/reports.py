@@ -79,7 +79,7 @@ class BattleReport(Report):
 class ComparisonReport(Report):
     """Configured metrics for one model evaluated against a comparison graph."""
 
-    arena: str
+    task: str
     judge_model: str
     metrics: dict[str, dict[str, object]]
     num_battles: int
@@ -90,7 +90,7 @@ class ComparisonReport(Report):
         from judgearena.benchmarks.scoring import render_metrics
 
         print(f"\n=== Results for {self.model_name} ===")
-        print(f"Arena: {self.arena} | Judge: {self.judge_model}")
+        print(f"Task: {self.task} | Judge: {self.judge_model}")
         print(render_metrics(self.metrics, metrics))
 
 
@@ -98,7 +98,6 @@ class MetaEvalReport(Report):
     """Configured metrics and run context for judge meta-evaluation."""
 
     task: str
-    arena: str
     judge_model: str
     prompt_preset: str
     languages: list[str]
@@ -111,7 +110,7 @@ class MetaEvalReport(Report):
         from judgearena.benchmarks.scoring import render_metrics
 
         print(f"\n=== Meta-eval: {self.task} ===")
-        print(f"Arena: {self.arena} | Judge: {self.judge_model}")
+        print(f"Judge: {self.judge_model}")
         print(
             f"Models: {len(self.top_models)} | Sampled battles: {self.n_sampled_battles} | "
             f"Swap mode: {self.swap_mode}"
