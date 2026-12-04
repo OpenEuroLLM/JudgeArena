@@ -351,6 +351,28 @@ def test_elo_config_keeps_defaults_implicit_until_task_resolution():
     assert cfg.resolved_task.spec.protocol.baseline.strategy == "recorded_opponents"
 
 
+def test_legacy_elo_file_and_cli_preserve_joint_defaults(tmp_path, caplog):
+    path = tmp_path / "config.yaml"
+    old = {**_base_elo(), "elo": {"languages": ["fr"], "n_bootstraps": 7}}
+    path.write_text(yaml.safe_dump(old))
+    cfg = build_run_config(
+        [
+            "--config",
+            str(path),
+            "--elo.languages",
+            "en,de",
+            "--generation.n_instructions=12",
+        ]
+    )
+    assert cfg.run.filters["lang"] == ["en", "de"]
+    assert cfg.run.sampling.limit == 12
+    params = cfg.resolved_task.spec.protocol.scoring.metrics[-1].parameters
+    assert params["fit_mode"] == "joint" and params["reference_min_battles"] == 500
+    assert params["n_bootstraps"] == 7 and params["soft"]
+    assert "Use run.filters.lang" in caplog.text
+    assert yaml.safe_load(path.read_text()) == old
+
+
 def test_graph_config_and_cli_overrides(tmp_path):
     data = _base_elo()
     data.update(
