@@ -167,7 +167,9 @@ def test_meta_eval_scores_renders_and_saves(tmp_path, monkeypatch, capsys):
     run_leaderboard_command(
         ["evaluate", *args, "--model.name", "Dummy/judge", "--output", str(replay)]
     )
-    assert json.loads((replay / "results.json").read_text()) == saved
+    report = json.loads((replay / "results.json").read_text())
+    assert report.pop("files").keys() == saved.pop("files").keys()
+    assert report == saved
     pd.testing.assert_frame_equal(
         read_metric_data(replay / "battles.parquet"),
         read_metric_data(result_path.parent / "battles.parquet"),

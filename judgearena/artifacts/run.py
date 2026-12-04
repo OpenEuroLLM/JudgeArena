@@ -169,7 +169,7 @@ def write_annotations(annotations: pd.DataFrame, path: str | Path) -> None:
 
 
 def read_metric_data(path: str | Path) -> pd.DataFrame:
-    """Load scoring rows from the Parquet artifact named in evaluation.json."""
+    """Load scoring rows from the Parquet artifact named in results.json."""
     frame = pd.read_parquet(path)
     columns = frame.attrs.pop("judgearena_json_columns", None)
     if columns is None:

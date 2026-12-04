@@ -242,13 +242,12 @@ def run_meta_eval(
     )
     results = report.to_dict()
     report.render(metrics)
-    result_path = report.save(result_dir / filenames.RESULTS)
     write_run_metadata_safely(
         task=cfg.resolved_task,
         output_dir=result_dir,
         entrypoint="judgearena.benchmarks.meta_eval.runner.run_meta_eval",
         run=cfg.model_dump(),
-        results=results,
+        results=report.model_dump(exclude={"metrics"}, exclude_none=True),
         input_payloads={"battle_id": sample["battle_id"].astype(str).tolist()},
         judge_system_prompt=resolved_prompt.system_prompt,
         judge_user_prompt_template=resolved_prompt.user_prompt_template,
@@ -256,18 +255,17 @@ def run_meta_eval(
         started_at_utc=run_started_at,
     )
     logger.info("Meta-eval results written to %s", result_dir)
-    manifest = finish_evaluation(
+    result_path = finish_evaluation(
         result_dir,
         report,
         model=cfg.judge.model,
         artifacts={
-            "report": result_path,
             "metric_data": result_dir / filenames.BATTLES,
             "annotations": result_dir / filenames.ANNOTATIONS,
         },
     )
     return (
-        manifest
+        result_path
         if output_dir is not None
         else {**results, "result_path": str(result_path)}
     )

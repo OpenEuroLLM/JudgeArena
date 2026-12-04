@@ -33,7 +33,7 @@ def no_inference(*args, **kwargs):
 
 
 def metrics(output):
-    return json.loads((output / "evaluation.json").read_text())["metrics"]
+    return json.loads((output / "results.json").read_text())["metrics"]
 
 
 def fresh_replay(release, output, cache):

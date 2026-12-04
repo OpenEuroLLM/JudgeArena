@@ -65,23 +65,22 @@ def finish_evaluation(
     model: str,
     artifacts: Mapping[str, str | Path],
 ) -> Path:
-    """Write evaluation.json so consumers need not know each runner's filenames.
+    """Write results.json so consumers need not know each runner's filenames.
 
     Call after saving the run's artifacts; checksums capture their final contents.
     """
     output = Path(output_dir).resolve()
     paths = {"config": output / filenames.CONFIG, **artifacts}
-    if not {"report", "metric_data"} <= paths.keys():
-        raise ValueError("Evaluation requires report and metric_data artifacts")
+    if "metric_data" not in paths:
+        raise ValueError("Evaluation requires a metric_data artifact")
     # Relative paths keep the manifest usable when the run directory is copied.
     paths = {
         role: str(Path(path).resolve().relative_to(output))
         for role, path in paths.items()
     }
     payload = {
-        "schema_version": 1,
+        **report.to_dict(),
         "model": model,
-        "metrics": report.metrics,
         "artifacts": paths,
         # Include replay dependencies too, but exclude manifests and changing logs.
         "files": {
@@ -90,13 +89,13 @@ def finish_evaluation(
             if path.is_file()
             and path
             not in {
-                output / filenames.EVALUATION,
+                output / filenames.RESULTS,
                 output / filenames.SUBMISSION_RECEIPT,
             }
             and path.suffix != ".log"
         },
     }
-    target = output / filenames.EVALUATION
+    target = output / filenames.RESULTS
     target.write_text(json.dumps(to_jsonable(payload), indent=2) + "\n")
     return target
 
@@ -107,15 +106,19 @@ def load_evaluation(path: str | Path) -> dict[str, Any]:
     output = path.parent.resolve()
     result = json.loads(path.read_text())
     artifacts, files = result.get("artifacts", {}), result.get("files", {})
+    legacy = path.name == "evaluation.json"
     if (
-        result.get("schema_version") != 1
-        or not {"config", "report", "metric_data"} <= artifacts.keys()
+        result.get("schema_version") != (1 if legacy else "2")
+        or not {"config", "metric_data"} <= artifacts.keys()
+        or not {"metrics", "model"} <= result.keys()
+        or (legacy and "report" not in artifacts)
     ):
         raise ValueError("Evaluation has no complete artifact manifest")
     if not set(artifacts.values()) <= files.keys():
         raise ValueError("Evaluation artifacts are missing checksums")
     verify_files(output, files)
-    report = json.loads((output / artifacts["report"]).read_text())
-    if report.get("metrics") != result.get("metrics"):
-        raise ValueError("Evaluation metrics do not match its report")
+    if legacy:
+        report = json.loads((output / artifacts["report"]).read_text())
+        if report.get("metrics") != result.get("metrics"):
+            raise ValueError("Evaluation metrics do not match its report")
     return result

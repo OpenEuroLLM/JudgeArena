@@ -94,14 +94,16 @@ def add_submission(
     files = receipt.get("submission_files", {})
     if not files:
         raise ValueError("Submission has no artifact checksums; replay it first")
-    if filenames.EVALUATION not in files:
-        raise ValueError("Submission has no evaluation manifest; replay it first")
-    manifest_checksum = files[filenames.EVALUATION]
-    verify_files(submission, {filenames.EVALUATION: manifest_checksum})
-    evaluation = load_evaluation(submission / filenames.EVALUATION)
-    if files != {**evaluation["files"], filenames.EVALUATION: manifest_checksum}:
+    # Earlier submissions signed a separate manifest alongside the report.
+    entry = "evaluation.json" if "evaluation.json" in files else filenames.RESULTS
+    if entry not in files:
+        raise ValueError("Submission has no evaluation report; replay it first")
+    report_checksum = files[entry]
+    verify_files(submission, {entry: report_checksum})
+    evaluation = load_evaluation(submission / entry)
+    if files != {**evaluation["files"], entry: report_checksum}:
         raise ValueError(
-            "Submission receipt checksums differ from the evaluation manifest"
+            "Submission receipt checksums differ from the evaluation report"
         )
     result = {"model": evaluation["model"], "metrics": evaluation["metrics"]}
     config_path = evaluation["artifacts"]["config"]
