@@ -50,11 +50,12 @@ from judgearena.evaluate import (
     prepare_single_answer_judging,
     resolve_run_judge_prompt,
 )
-from judgearena.judging import answer_samples
+from judgearena.judging import answer_samples, prepare_checker
 from judgearena.log import get_logger
 from judgearena.prompts.registry import ResolvedJudgePrompt, prompt_metadata
 from judgearena.reports import AnnotationReport, BattleReport, ComparisonReport
 from judgearena.tasks.schema import ResolvedTaskSpec
+from judgearena.tasks.schema.pairwise import CheckerSpec
 
 if TYPE_CHECKING:
     from judgearena.benchmarks.pairwise.baselines import BaselinePlan
@@ -77,23 +78,25 @@ def _answer_columns(data, generation_mode):
     return columns
 
 
-def prepare_independent_judge(cfg, data, instructions, prompt=None):
-    """Validate single-answer prompts against the fields preparation can supply."""
-    if prompt is None:
-        prompt = resolve_run_judge_prompt(
-            cfg.resolved_task,
-            cfg.judge,
-            multi_turn=cfg.resolved_task.spec.protocol.generation.mode
-            == "multi_turn_chat",
-        )
+def prepare_independent_judge(cfg, data, instructions):
+    """Resolve the single-answer judge before generating candidate answers."""
+    spec = cfg.resolved_task.spec.protocol.judge
+    if isinstance(spec, CheckerSpec):
+        return prepare_checker(spec.checker), None
+    prompt = resolve_run_judge_prompt(
+        cfg.resolved_task,
+        cfg.judge,
+        multi_turn=cfg.resolved_task.spec.protocol.generation.mode == "multi_turn_chat",
+    )
     columns = set(instructions) | _answer_columns(
         data, cfg.resolved_task.spec.protocol.generation.mode
     )
     if "messages" in instructions:
         columns.add("input_messages")
-    return prepare_single_answer_judging(
+    run = prepare_single_answer_judging(
         cfg, prompt, instructions, available_columns=columns
     )
+    return lambda samples: run(build_judge(cfg), samples), prompt
 
 
 @run_logging()
@@ -197,17 +200,17 @@ def run_evaluation(
         )
         if annotate:
             cfg = freeze_preference_temperature(cfg, history, rng=comparison_rng)
-    resolved_prompt = resolve_run_judge_prompt(
-        resolved_task,
-        cfg.judge,
-        multi_turn=resolved_task.spec.protocol.generation.mode == "multi_turn_chat",
-    )
-    name = f"{cfg.task}-{cfg.model.name}-{cfg.judge.model}"
+    name = f"{cfg.task}-{cfg.model.name}-{cfg.judge_name}"
     if independent:
-        judge = prepare_independent_judge(
-            cfg, task_data, instructions_df, resolved_prompt
+        judge, resolved_prompt = prepare_independent_judge(
+            cfg, task_data, instructions_df
         )
     else:
+        resolved_prompt = resolve_run_judge_prompt(
+            resolved_task,
+            cfg.judge,
+            multi_turn=resolved_task.spec.protocol.generation.mode == "multi_turn_chat",
+        )
         context = opponent_panel if opponent_panel is not None else instructions_df
         output_columns = _answer_columns(
             task_data, resolved_task.spec.protocol.generation.mode
@@ -240,7 +243,7 @@ def run_evaluation(
             else None,
         )
         if baseline_plan is not None:
-            name = f"{cfg.task}-{cfg.model.name}-{baseline_plan.display_name}-{cfg.judge.model}-{cfg.judge.swap_mode}"
+            name = f"{cfg.task}-{cfg.model.name}-{baseline_plan.display_name}-{cfg.judge_name}-{cfg.judge.swap_mode}"
 
     name = name.replace("/", "_")
     run_ts = run_started_at.strftime("%Y%m%d_%H%M%S")
@@ -252,12 +255,12 @@ def run_evaluation(
     )
 
     logger.info(
-        "Evaluating %s on %s with judge %s.", cfg.model.name, cfg.task, cfg.judge.model
+        "Evaluating %s on %s with judge %s.", cfg.model.name, cfg.task, cfg.judge_name
     )
     answers = prepare_answers(cfg, task_data, instructions_df, cfg.model.name, role="A")
     if independent:
         samples = answer_samples(instructions_df, answers)
-        annotations, prompts = judge(build_judge(cfg), samples)
+        annotations, prompts = judge(samples)
         judgment_metadata = {"judge_prompts": prompt_metadata(prompts)}
     elif opponent_panel is not None:
         samples, source_ids = prepare_candidate_comparisons(
@@ -275,7 +278,7 @@ def run_evaluation(
             judge_chat_model, samples, source_ids=source_ids
         )
     # Keep the judgments available if reference annotation or scoring fails.
-    annotations = annotations.assign(judge=cfg.judge.model)
+    annotations = annotations.assign(judge=cfg.judge_name)
     write_annotation_csv(
         annotations, res_folder, prefix=name if output_dir is None else None
     )
@@ -286,7 +289,7 @@ def run_evaluation(
         else judged_battles(
             outcomes,
             evaluation_model=cfg.model.name,
-            judge=cfg.judge.model,
+            judge=cfg.judge_name,
             judge_temperature=cfg.judge.temperature,
             judge_max_out_tokens=cfg.judge.max_out_tokens,
         )
@@ -361,7 +364,7 @@ def _save_evaluation(
     result: _EvaluationResult,
     res_folder: Path,
     *,
-    resolved_prompt: ResolvedJudgePrompt,
+    resolved_prompt: ResolvedJudgePrompt | None,
     metrics: ConfiguredMetrics,
     run_started_at: datetime,
 ) -> Path:
@@ -374,7 +377,7 @@ def _save_evaluation(
         else selected.supplied_panel
     )
     metadata = {
-        **resolved_prompt.metadata(),
+        **(resolved_prompt.metadata() if resolved_prompt else {}),
         **result.judgment_metadata,
         "strip_thinking_before_judging": cfg.judge.strip_thinking_before_judging,
         "battle_thinking_token_budget": cfg.judge.battle_thinking_token_budget,
@@ -383,7 +386,7 @@ def _save_evaluation(
         report = AnnotationReport(
             task=cfg.task,
             model=cfg.model.name,
-            judge_model=cfg.judge.model,
+            judge_model=cfg.judge_name,
             metrics=result.scores,
             num_samples=len(result.annotations),
             metadata=metadata,
@@ -392,7 +395,7 @@ def _save_evaluation(
     elif panel is not None:
         report = ComparisonReport(
             task=cfg.resolved_task.task,
-            judge_model=cfg.judge.model,
+            judge_model=cfg.judge_name,
             metrics=result.scores,
             num_battles=len(panel),
             model_name=cfg.model.name,
@@ -406,7 +409,7 @@ def _save_evaluation(
             task=cfg.task,
             model_a=cfg.model.name,
             model_b=baseline_plan.display_name,
-            judge_model=cfg.judge.model,
+            judge_model=cfg.judge_name,
             metrics=result.scores,
             swap_mode=cfg.judge.swap_mode,
             result_folder=str(res_folder),
@@ -446,8 +449,10 @@ def _save_evaluation(
                 if column in evaluated
             },
         },
-        judge_system_prompt=resolved_prompt.system_prompt,
-        judge_user_prompt_template=resolved_prompt.user_prompt_template,
+        judge_system_prompt=resolved_prompt.system_prompt if resolved_prompt else None,
+        judge_user_prompt_template=resolved_prompt.user_prompt_template
+        if resolved_prompt
+        else None,
         judge_prompt_variants=result.judgment_metadata["judge_prompts"],
         started_at_utc=run_started_at,
     )

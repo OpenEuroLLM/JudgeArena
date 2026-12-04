@@ -465,3 +465,21 @@ If a benchmark needs a genuinely different evaluation algorithm:
 4. Keep workflow-specific fields in that protocol; scoring algorithms belong in metrics.
 
 Protocol fields use the same schema in task YAML and `RunConfig.protocol`. Runners consume those fields directly; a second config field is not needed. See [configuration](../../docs/configuration.md#inheritance-and-replacement) for inheritance, replacement and experiment overrides.
+
+### Python judges
+
+For a single-answer task, set `protocol.judge.checker: ./checks.py:grade` and omit the model judge. The function receives a DataFrame with the instruction, completion and dataset metadata. Return a Series of `ParsedScore` with the same index and order. Raise an error with the sample ID if a rule cannot run.
+
+```python
+import pandas as pd
+from judgearena.prompts.parsing import ParsedScore
+
+def grade(samples: pd.DataFrame) -> pd.Series:
+    return samples.completion.eq(samples.expected).map(lambda ok: ParsedScore(float(ok)))
+```
+
+Here the adapter supplies `expected` and `mean_score` reports the pass rate. Replay reruns the checker on saved answers. Only load trusted Python components.
+
+### M-IFEval
+
+[Setup, language variants and scoring](definitions/m_ifeval/README.md)

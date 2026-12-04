@@ -334,10 +334,39 @@ def judge_single_answers(
     rendered = samples.assign(
         **{column: extras[column].to_numpy() for column in extras}
     )
-    annotations = annotation_frame(rendered, results, prompts).assign(
-        evaluated_model=samples["model"].to_numpy(),
-    )
+    return scored_annotations(annotation_frame(rendered, results, prompts)), prompts
+
+
+def scored_annotations(annotations: pd.DataFrame) -> pd.DataFrame:
+    """Expose parsed scores to single-answer metrics."""
+    annotations["evaluated_model"] = annotations["model"]
     annotations["score"] = annotations["parsed"].map(
         lambda parsed: parsed.get("score") if isinstance(parsed, dict) else None
     )
-    return annotations, prompts
+    return annotations
+
+
+def prepare_checker(
+    reference: str,
+) -> Callable[[pd.DataFrame], tuple[pd.DataFrame, list]]:
+    """Load a checker that returns one indexed ParsedScore per answer."""
+    from judgearena.prompts.parsing import ParsedScore
+    from judgearena.utils.extensions import load_python_object, python_reference
+
+    target = python_reference(reference)
+    if target is None or not callable(check := load_python_object(*target)):
+        raise ValueError(f"Expected a Python checker file.py:function, got {reference}")
+
+    def judge(samples: pd.DataFrame):
+        scores = check(samples.copy())
+        if not isinstance(scores, pd.Series) or not scores.index.equals(samples.index):
+            raise ValueError("Checker must return a Series indexed like the samples.")
+        for key, result in scores.items():
+            if not isinstance(result, ParsedScore):
+                raise ValueError(f"Checker returned no ParsedScore for sample {key}")
+        rows = samples.assign(
+            instruction_index=samples.index, parsed=scores.map(asdict)
+        )
+        return scored_annotations(rows.reset_index(drop=True)), []
+
+    return judge
