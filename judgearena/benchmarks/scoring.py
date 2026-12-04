@@ -292,28 +292,23 @@ def calculate_metrics(
             for field in request.breakdown_by:
                 try:
                     entries = []
-                    grouped_inputs = {}
-                    for source in ("reference_battles", "historical_battles"):
-                        references = kwargs.get(source)
-                        if references is None:
-                            continue
-                        group_references = getattr(metric, "group_references", None)
-                        if group_references is not None:
-                            if not group_references(references, field):
-                                continue
-                        elif field not in references:
-                            continue
-                        grouped_inputs[source] = references
+                    references = kwargs.get("reference_battles")
+                    group_references = getattr(metric, "group_references", None)
+                    split_references = references is not None and (
+                        group_references(references, field)
+                        if group_references is not None
+                        else field in references
+                    )
                     for key, group in battles.groupby(field, sort=False, dropna=False):
                         group_kwargs = kwargs.copy()
-                        for source, references in grouped_inputs.items():
+                        if split_references:
                             values_by_group = references[field]
                             mask = (
                                 values_by_group.isna()
                                 if pd.isna(key)
                                 else values_by_group.eq(key)
                             )
-                            group_kwargs[source] = references.loc[mask]
+                            group_kwargs["reference_battles"] = references.loc[mask]
                         try:
                             result = metric.calculate(group, **group_kwargs)
                         except Exception as exc:
