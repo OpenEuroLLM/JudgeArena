@@ -140,6 +140,14 @@ def write_run_metadata_safely(**kwargs):
         return None
 
 
+def write_annotation_csv(
+    annotations: pd.DataFrame, folder: Path, *, prefix: str | None
+) -> None:
+    """Save judgments before scoring, using the run name for automatic directories."""
+    name = "annotations.csv" if prefix is None else f"{prefix}-annotations.csv"
+    write_annotations(annotations, folder / name)
+
+
 def write_annotations(annotations: pd.DataFrame, path: str | Path) -> None:
     """Save rows, JSON-encoding nested values and heterogeneous scalar columns.
 

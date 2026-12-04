@@ -18,7 +18,7 @@ from judgearena.artifacts import (
     write_run_metadata_safely,
 )
 from judgearena.artifacts.generation import read_answers, save_generation
-from judgearena.artifacts.run import finish_evaluation
+from judgearena.artifacts.run import finish_evaluation, write_annotation_csv
 from judgearena.battles import judged_battles
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.inputs import SelectedInputs, select_inputs
@@ -155,7 +155,7 @@ def run_evaluation(
     task_data = preload_model_outputs(
         task_data,
         ([] if cfg.answers is not None else [cfg.model.name])
-        + (baseline_plan.unique_models if baseline_plan else []),
+        + (selected.reference_models if baseline_plan else []),
     )
 
     if cfg.answers is not None:
@@ -279,10 +279,8 @@ def run_evaluation(
         )
     # Keep the judgments available if reference annotation or scoring fails.
     annotations = annotations.assign(judge=cfg.judge.model)
-    write_annotations(
-        annotations,
-        res_folder
-        / ("annotations.csv" if output_dir is not None else f"{name}-annotations.csv"),
+    write_annotation_csv(
+        annotations, res_folder, prefix=name if output_dir is None else None
     )
 
     metric_data = (
@@ -314,17 +312,7 @@ def run_evaluation(
         runtime={
             "seed": cfg.run.seed,
             "reference_battles": reference_battles,
-            "references": (
-                baseline_plan.unique_models
-                if baseline_plan
-                else sorted(
-                    set(reference_battles.model_a) | set(reference_battles.model_b)
-                )
-                if reference_battles is not None
-                else sorted(metric_data.baseline.unique())
-                if opponent_panel is not None
-                else []
-            ),
+            "references": selected.reference_models,
         },
         runtime_by_metric=metric_runtime,
     )
@@ -428,7 +416,7 @@ def _save_evaluation(
             result_folder=str(res_folder),
             preferences=result.preferences.tolist(),
             metadata={
-                "baseline_models": baseline_plan.unique_models,
+                "baseline_models": selected.reference_models,
                 **metadata,
             },
         )
