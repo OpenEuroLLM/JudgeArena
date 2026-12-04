@@ -10,8 +10,11 @@ import sqlite3
 import time
 import warnings
 from collections.abc import Mapping
+from contextvars import copy_context
 from dataclasses import replace
+from threading import local
 from urllib import request
+from weakref import finalize
 
 from langchain_community.llms import LlamaCpp
 from langchain_core.messages import AIMessage
@@ -41,6 +44,17 @@ from judgearena.usage import RequestUsage, RunUsage, record_usage
 from judgearena.utils.io import safe_parse_int
 
 logger = get_logger(__name__)
+
+
+class _ThreadInferenceRuntime:
+    """Keep HTTP clients on one loop until their worker thread exits."""
+
+    def __init__(self):
+        self.runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+        finalize(self, self.runner.close)
+
+
+_inference_runtime = local()
 
 _CACHE_OPERATION_ERRORS = (OSError, sqlite3.Error, DatabaseError)
 
@@ -793,14 +807,23 @@ def _run_backend_inference(
                     return await process_single(inp)
 
             # asyncio.gather preserves order (unlike as_completed)
-            results = await asyncio.gather(*[gated(inp) for inp in inputs])
-            return results
+            tasks = [asyncio.create_task(gated(inp)) for inp in inputs]
+            try:
+                return await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
+        if not hasattr(_inference_runtime, "worker"):
+            _inference_runtime.worker = _ThreadInferenceRuntime()
         with logging_redirect_tqdm(), tqdm(total=len(inputs)) as pbar:
-            res = asyncio.run(
+            res = _inference_runtime.worker.runner.run(
                 process_with_real_progress(
                     chat_model=chat_model, inputs=inputs, pbar=pbar
-                )
+                ),
+                context=copy_context(),
             )
     else:
 
