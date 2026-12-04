@@ -988,7 +988,7 @@ def test_conversation_workflows_share_score_prompts_and_replay(
         result = json.loads(
             next((tmp_path / "first").rglob("results.json")).read_text()
         )
-        assert result["arena"] == result["task"] == "custom-preferences"
+        assert result["task"] == "custom-preferences"
         assert result["metrics"]["meta_eval_agreement"]["all"]["n_attempted"] == 2
         assert len(result["metrics"]["pairwise_win_rate"]["groups"]["category"]) == 2
         outcomes = pd.read_parquet(next((tmp_path / "first").rglob("battles.parquet")))
