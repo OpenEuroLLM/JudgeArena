@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -39,6 +40,19 @@ class SelectedInputs:
     supplied_panel: pd.DataFrame | None = None
     history: pd.DataFrame | None = None
     sampling_metadata: dict[str, object] | None = None
+
+    @cached_property
+    def reference_models(self) -> list[str]:
+        """Named baselines take precedence. A recorded pool may exceed the panel."""
+        if self.baseline_plan is not None:
+            return self.baseline_plan.unique_models
+        if self.history is not None:
+            return sorted(set(self.history.model_a) | set(self.history.model_b))
+        if self.supplied_panel is not None:
+            return sorted(self.supplied_panel.model_b.unique())
+        if self.recorded_panel is not None:
+            return sorted(self.recorded_panel.opponent_model.unique())
+        return []
 
 
 def select_inputs(

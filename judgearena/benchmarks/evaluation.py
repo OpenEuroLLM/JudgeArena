@@ -17,8 +17,8 @@ from judgearena.artifacts import (
     write_annotations,
     write_run_metadata_safely,
 )
-from judgearena.artifacts.evaluation import finish_evaluation
 from judgearena.artifacts.generation import read_answers, save_generation
+from judgearena.artifacts.run import finish_evaluation, write_annotation_csv
 from judgearena.battles import judged_battles
 from judgearena.benchmarks.execution import build_judge
 from judgearena.benchmarks.inputs import SelectedInputs, select_inputs
@@ -59,7 +59,7 @@ from judgearena.tasks.schema.pairwise import CheckerSpec
 
 if TYPE_CHECKING:
     from judgearena.benchmarks.pairwise.baselines import BaselinePlan
-    from judgearena.benchmarks.scoring import ConfiguredMetrics, MetricRuntime
+    from judgearena.benchmarks.scoring import ConfiguredMetrics
     from judgearena.config import RunConfig
     from judgearena.datasets.data import CompletionData
 
@@ -110,17 +110,15 @@ def run_evaluation(
     baseline_plan: BaselinePlan | None = None,
     opponent_panel: pd.DataFrame | None = None,
     metrics: ConfiguredMetrics | None = None,
-    metric_runtime: MetricRuntime | None = None,
 ) -> Path | pd.Series | pd.DataFrame:
     """Load or generate answers, judge them, and save annotations and metrics.
 
     Each opponent_panel row identifies a prompt by instruction_index and supplies
     one saved opponent answer in model_b and completion_b.
     A restored selection already contains the final prompts and scoring history.
-    metric_runtime supplies per-metric scoring overrides.
 
     Generation returns the saved answer manifest path. Evaluation returns its
-    manifest path for an explicit output directory, or the annotation table
+    report path for an explicit output directory, or the annotation table
     (single-answer) or preference series (pairwise) otherwise.
     """
 
@@ -158,7 +156,7 @@ def run_evaluation(
     task_data = preload_model_outputs(
         task_data,
         ([] if cfg.answers is not None else [cfg.model.name])
-        + (baseline_plan.unique_models if baseline_plan else []),
+        + (selected.reference_models if baseline_plan else []),
     )
 
     if cfg.answers is not None:
@@ -199,7 +197,6 @@ def run_evaluation(
             metrics,
             history,
             annotate_references=annotate,
-            runtime_by_metric=metric_runtime,
         )
         if annotate:
             cfg = freeze_preference_temperature(cfg, history, rng=comparison_rng)
@@ -282,10 +279,8 @@ def run_evaluation(
         )
     # Keep the judgments available if reference annotation or scoring fails.
     annotations = annotations.assign(judge=cfg.judge_name)
-    write_annotations(
-        annotations,
-        res_folder
-        / ("annotations.csv" if output_dir is not None else f"{name}-annotations.csv"),
+    write_annotation_csv(
+        annotations, res_folder, prefix=name if output_dir is None else None
     )
 
     metric_data = (
@@ -317,19 +312,8 @@ def run_evaluation(
         runtime={
             "seed": cfg.run.seed,
             "reference_battles": reference_battles,
-            "references": (
-                baseline_plan.unique_models
-                if baseline_plan
-                else sorted(
-                    set(reference_battles.model_a) | set(reference_battles.model_b)
-                )
-                if reference_battles is not None
-                else sorted(metric_data.baseline.unique())
-                if opponent_panel is not None
-                else []
-            ),
+            "references": selected.reference_models,
         },
-        runtime_by_metric=metric_runtime,
     )
 
     result = _EvaluationResult(
@@ -344,20 +328,17 @@ def run_evaluation(
         reference_annotations=reference_annotations,
         reference_outcomes=reference_outcomes,
     )
-    manifest = _save_evaluation(
+    report_path = _save_evaluation(
         cfg,
         selected,
         result,
         res_folder,
-        report_name=filenames.RESULTS
-        if output_dir is not None
-        else f"results-{name}.json",
         resolved_prompt=resolved_prompt,
         metrics=metrics,
         run_started_at=run_started_at,
     )
     if output_dir is not None:
-        return manifest
+        return report_path
     return annotations if result.preferences is None else result.preferences
 
 
@@ -383,7 +364,6 @@ def _save_evaluation(
     result: _EvaluationResult,
     res_folder: Path,
     *,
-    report_name: str,
     resolved_prompt: ResolvedJudgePrompt | None,
     metrics: ConfiguredMetrics,
     run_started_at: datetime,
@@ -435,12 +415,11 @@ def _save_evaluation(
             result_folder=str(res_folder),
             preferences=result.preferences.tolist(),
             metadata={
-                "baseline_models": baseline_plan.unique_models,
+                "baseline_models": selected.reference_models,
                 **metadata,
             },
         )
     report.render(metrics)
-    report_path = report.save(res_folder / report_name)
     eval_instruction_index = (
         result.annotations["instruction_index"].drop_duplicates().tolist()
     )
@@ -451,7 +430,7 @@ def _save_evaluation(
         output_dir=res_folder,
         entrypoint="judgearena.benchmarks.evaluation.run_evaluation",
         run=cfg.model_dump(),
-        results=report.to_dict(),
+        results=report.model_dump(exclude={"metrics"}, exclude_none=True),
         input_payloads={
             "instruction_index": eval_instruction_index,
             "instructions": evaluated["instruction"].tolist(),
@@ -498,7 +477,7 @@ def _save_evaluation(
     if not independent:
         frames["metric_data"] = (filenames.OUTCOMES, result.metric_data)
 
-    artifacts = {"report": report_path}
+    artifacts: dict[str, Path] = {}
     for role, (filename, frame) in frames.items():
         if frame is not None:
             artifacts[role] = res_folder / filename

@@ -9,8 +9,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from judgearena.artifacts import filenames
-from judgearena.artifacts.evaluation import file_checksum, verify_files
-from judgearena.artifacts.run import read_metric_data
+from judgearena.artifacts.run import file_checksums, read_metric_data, verify_files
 from judgearena.datasets.data import restore_nested_columns
 
 if TYPE_CHECKING:
@@ -33,11 +32,7 @@ def save_generation(
         schema_version=1,
         model=cfg.model.name,
         generation_kwargs=cfg.model.evaluated_generation_kwargs(),
-        files={
-            str(p.relative_to(folder)): file_checksum(p)
-            for p in folder.rglob("*")
-            if p.is_file() and p.suffix != ".log" and p != folder / filenames.GENERATION
-        },
+        files=file_checksums(folder, exclude=(filenames.GENERATION,)),
     )
     target = folder / filenames.GENERATION
     target.write_text(json.dumps(payload, indent=2) + "\n")

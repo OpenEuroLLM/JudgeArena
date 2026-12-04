@@ -197,8 +197,7 @@ def test_joint_fit_anchors_opponent(preferences, expected_tie):
 
 def run_graph_evaluation(cfg: RunConfig, task=None) -> dict:
     cfg = cfg.for_task(task)
-    manifest = run_benchmark(cfg, output_dir=Path(cfg.run.result_folder) / "evaluation")
-    report = manifest.parent / json.loads(manifest.read_text())["artifacts"]["report"]
+    report = run_benchmark(cfg, output_dir=Path(cfg.run.result_folder) / "evaluation")
     return {**json.loads(report.read_text()), "result_path": str(report)}
 
 
@@ -262,21 +261,7 @@ def test_run_elo_without_bradley_terry_skips_rating_artifacts(tmp_path):
     assert set(result["metrics"]) == {"pairwise_win_rate"}
     # Graph runs use the same saved-answer and evaluation artifacts as other tasks.
     assert len(pd.read_parquet(next(tmp_path.rglob("answers.parquet")))) == 10
-    manifest = next(tmp_path.rglob("evaluation.json"))
-    from judgearena.artifacts.evaluation import metric_data_checksum
-
-    checksum_data = pd.DataFrame({"pref": [0.5, 0.75], "model": ["a", "b"]})
-    checksum_path = tmp_path / "checksum.parquet"
-    checksum_data.to_parquet(checksum_path, index=False)
-    original = metric_data_checksum(checksum_path)
-    checksum_data[["model", "pref"]].to_parquet(
-        checksum_path, index=False, compression=None
-    )
-    assert metric_data_checksum(checksum_path) == original
-    checksum_data.loc[0, "pref"] = np.nextafter(0.5, 1.0)
-    checksum_data.to_parquet(checksum_path, index=False)
-    assert metric_data_checksum(checksum_path) != original
-
+    manifest = next(tmp_path.rglob("results.json"))
     metadata = json.loads((manifest.parent / "run-metadata.v1.json").read_text())
     assert all(
         (manifest.parent / item["path"]).is_file() for item in metadata["artifacts"]
@@ -509,7 +494,7 @@ def test_run_elo_calibration_reuses_judge_and_cache(monkeypatch, tmp_path, swap_
     pd.testing.assert_frame_equal(
         battles, pd.read_parquet(replay_dir / "outcomes.parquet")
     )
-    manifest = json.loads((replay_dir / "evaluation.json").read_text())
+    manifest = json.loads((replay_dir / "results.json").read_text())
     assert "outcomes.parquet" in manifest["files"]
     assert not (replay_dir / "battles.parquet").exists()
 
@@ -836,7 +821,7 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
     first = run_benchmark(cfg, data=data, output_dir=tmp_path / "first")
     manifest = json.loads(first.read_text())
     artifacts = manifest["artifacts"]
-    report = json.loads((first.parent / artifacts["report"]).read_text())
+    report = manifest
     assert report["report_type"] == "ComparisonReport"
     assert report["task"] == "elo-comparia"
     assert report["metrics"]["count_rows"] == {"count": 6}

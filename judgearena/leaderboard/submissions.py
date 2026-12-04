@@ -10,41 +10,21 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import pandas as pd
+import pyarrow.parquet as pq
 import yaml
 from filelock import FileLock
 
 from judgearena.artifacts import filenames
-from judgearena.artifacts.evaluation import (
-    load_evaluation,
-    metric_data_checksum,
-    verify_files,
-)
+from judgearena.artifacts.metadata import to_jsonable
+from judgearena.artifacts.run import file_checksum, verify_files
 from judgearena.leaderboard.release import (
-    bootstrap_settings,
     load_manifest,
-    load_release,
 )
-
-
-def _check_bootstrap(record: dict[str, Any], expected: dict[str, Any]) -> None:
-    """Match per-method counts, including older receipts with one shared count."""
-    if expected:
-        counts = record.get("n_bootstraps")
-        if isinstance(counts, int):
-            counts = dict.fromkeys(expected["n_bootstraps"], counts)
-        if (
-            record.get("bootstrap_seed") != expected["bootstrap_seed"]
-            or counts != expected["n_bootstraps"]
-        ):
-            raise ValueError(
-                "Bootstrap settings differ from the release; replay the submission"
-            )
 
 
 def _check_collection_release(record: dict[str, Any], manifest: dict[str, Any]) -> None:
     if any(record.get(key) != manifest[key] for key in ("version", "files")):
         raise ValueError("Collection contains a different release")
-    _check_bootstrap(record["bootstrap"], bootstrap_settings(manifest))
 
 
 def _entries(collection: str | Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -89,19 +69,17 @@ def add_submission(
     receipt = json.loads((submission / filenames.SUBMISSION_RECEIPT).read_text())
     if any(receipt.get(key) != manifest[key] for key in ("version", "files")):
         raise ValueError("Submission belongs to a different release")
-    intervals = bootstrap_settings(manifest)
-    _check_bootstrap(receipt, intervals)
     files = receipt.get("submission_files", {})
     if not files:
         raise ValueError("Submission has no artifact checksums; replay it first")
-    if filenames.EVALUATION not in files:
-        raise ValueError("Submission has no evaluation manifest; replay it first")
-    manifest_checksum = files[filenames.EVALUATION]
-    verify_files(submission, {filenames.EVALUATION: manifest_checksum})
-    evaluation = load_evaluation(submission / filenames.EVALUATION)
-    if files != {**evaluation["files"], filenames.EVALUATION: manifest_checksum}:
+    if filenames.RESULTS not in files:
+        raise ValueError("Submission has no evaluation report; replay it first")
+    report_checksum = files[filenames.RESULTS]
+    verify_files(submission, {filenames.RESULTS: report_checksum})
+    evaluation = load_evaluation(submission / filenames.RESULTS)
+    if files != {**evaluation["files"], filenames.RESULTS: report_checksum}:
         raise ValueError(
-            "Submission receipt checksums differ from the evaluation manifest"
+            "Submission receipt checksums differ from the evaluation report"
         )
     result = {"model": evaluation["model"], "metrics": evaluation["metrics"]}
     config_path = evaluation["artifacts"]["config"]
@@ -122,7 +100,6 @@ def add_submission(
     identity = {
         "version": manifest["version"],
         "files": manifest["files"],
-        "bootstrap": intervals,
     }
     entry = {
         **identity,
@@ -135,12 +112,12 @@ def add_submission(
     target = collection / (hashlib.sha256(model.encode()).hexdigest() + ".json")
     binding = collection / filenames.COLLECTION_RELEASE
     with FileLock(collection / ".collection.lock"):
-        bound = binding.exists()
-        if bound:
+        if binding.exists():
             _check_collection_release(json.loads(binding.read_text()), manifest)
+        elif any(collection.glob("*.json")):
+            raise ValueError("Collection has no release binding; rebuild it.")
         else:
-            # Check all entries once when adopting an older collection.
-            _entries(collection, manifest)
+            _write_collection_file(binding, identity)
         if target.exists():
             previous = json.loads(target.read_text())
             _check_collection_release(previous, manifest)
@@ -154,8 +131,6 @@ def add_submission(
                 )
         else:
             _write_collection_file(target, entry)
-        if not bound:
-            _write_collection_file(binding, identity)
     return target
 
 
@@ -273,33 +248,26 @@ def submission_table(
     Each row describes one model and method, either overall or for a single
     breakdown value. Selecting a breakdown keeps its column in the result.
     """
-    manifest, references = load_release(Path(release))
+    manifest = load_manifest(release)
     if overall and breakdown is not None:
         raise ValueError("Select overall or a breakdown, not both")
     entries = _entries(collection, manifest)
-    results = [("submission", entry["result"]) for entry in entries]
-    if filenames.RESULTS in manifest["files"]:
-        observed = json.loads((Path(release) / filenames.RESULTS).read_text())
-        for model, metrics in observed.get("observed_reference_metrics", {}).items():
-            results.append(
-                ("historical_reference", {"model": model, "metrics": metrics})
-            )
-
     declared = {
         spec.get("name") or spec["metric"]: tuple(spec.get("breakdown_by", ()))
-        for spec in manifest.get("metrics", [])
+        for spec in manifest["metrics"]
     }
     available = {field for fields in declared.values() for field in fields}
     rows = []
     seen_references = set()
-    for entry_type, result in results:
+    for entry in entries:
+        result = entry["result"]
         for metric in result["metrics"].values():
             available.update(metric.get("groups", {}))
         for group, row in _model_rows(
             result,
             declared,
-            entry_type=entry_type,
-            include_references=manifest["schema_version"] != 2,
+            entry_type="submission",
+            include_references=True,
         ):
             if row["entry_type"] == "reference":
                 key = (row["method"], row["model"], tuple(group.items()))
@@ -307,22 +275,6 @@ def submission_table(
                     continue
                 seen_references.add(key)
             rows.append((group, row))
-
-    for method in manifest.get("rating_metrics", []):
-        fields = method.get("breakdown_by")
-        if fields is None:
-            # Older releases fitted references in a single group, usually language.
-            field = manifest.get("group_by", "lang")
-            fields = [field] if field else []
-        available.update(fields)
-        for row in references.loc[references.method == method["name"]].to_dict(
-            "records"
-        ):
-            field = next((key for key in fields if pd.notna(row[key])), None)
-            group = {field: row[field]} if field is not None else {}
-            for column in fields:
-                row.pop(column, None)
-            rows.append((group, {**row, "entry_type": "reference"}))
 
     available.update(field for group, _ in rows for field in group)
     if breakdown is not None and breakdown not in available:
@@ -366,3 +318,38 @@ def submission_table(
     if unknown:
         raise ValueError(f"Unknown table columns: {sorted(unknown)}")
     return table.loc[:, columns].reset_index(drop=True)
+
+
+def metric_data_checksum(path: str | Path) -> str:
+    """Identify equivalent scoring rows despite Parquet encoding or column order.
+
+    Row order remains significant; this identifies replayed data, not shuffled data.
+    """
+    path = Path(path)
+    if path.suffix != ".parquet":
+        return file_checksum(path)
+    table = pq.read_table(path)
+    table = table.select(sorted(table.column_names))
+    # Native values retain float precision and nested data across Parquet encodings.
+    payload = {"columns": table.column_names, "rows": table.to_pylist()}
+    return hashlib.sha256(
+        json.dumps(to_jsonable(payload), sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def load_evaluation(path: str | Path) -> dict[str, Any]:
+    """Read a result only after validating its declared artifacts."""
+    path = Path(path)
+    output = path.parent.resolve()
+    result = json.loads(path.read_text())
+    artifacts, files = result.get("artifacts", {}), result.get("files", {})
+    if (
+        result.get("schema_version") != "2"
+        or not {"config", "metric_data"} <= artifacts.keys()
+        or not {"metrics", "model"} <= result.keys()
+    ):
+        raise ValueError("Incomplete results.json; replay the submission")
+    if not set(artifacts.values()) <= files.keys():
+        raise ValueError("Evaluation artifacts are missing checksums")
+    verify_files(output, files)
+    return result

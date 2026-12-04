@@ -2,25 +2,19 @@ from pathlib import Path
 
 import pandas as pd
 
-from judgearena.benchmarks.elo.rating import reference_pool
 from judgearena.benchmarks.pairwise.graph import comparison_groups
 
 
-def test_grouped_split_and_connected_pool():
+def test_grouped_split():
     frame = pd.DataFrame(
         {
             "instruction": ["same", "other", "same", "separate"],
             "session": ["s1", "s1", "s2", "s3"],
-            "model_a": ["a", "b", "a", "x"],
-            "model_b": ["b", "c", "c", "y"],
-            "reference_pref": [0.5] * 4,
         }
     )
     groups = comparison_groups(frame)
     assert groups.iloc[0] == groups.iloc[1] == groups.iloc[2]
     assert groups.iloc[3] != groups.iloc[0]
-    pool = reference_pool(frame, minimum=1)
-    assert set(pool.model_a) | set(pool.model_b) == {"a", "b", "c"}
 
 
 def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
@@ -28,7 +22,7 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
     import yaml
 
     from judgearena.cli import cli
-    from judgearena.leaderboard.release import load_release
+    from judgearena.leaderboard.release import load_manifest
     from judgearena.models import PreparedModel
     from judgearena.tasks.definitions.lmarena import dataset
 
@@ -87,7 +81,7 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
                 str(output),
             ]
         )
-        manifest, _ = load_release(output)
+        manifest = load_manifest(output)
         reference = pd.read_parquet(output / "reference_battles.parquet")
         panel = pd.read_parquet(output / "panel.parquet")
         assert len(reference) == 20
