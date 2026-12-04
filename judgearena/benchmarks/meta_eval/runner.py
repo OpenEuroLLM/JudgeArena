@@ -222,9 +222,11 @@ def run_meta_eval(
     )
     judge = build_judge(cfg, default_temperature=default_temperature)
     annotations, outcomes, judgment_metadata = judge_comparisons(judge, comparisons)
-    write_annotations(annotations, result_dir / filenames.ANNOTATIONS)
+    annotations_path = result_dir / filenames.ANNOTATIONS
+    battles_path = result_dir / filenames.BATTLES
+    write_annotations(annotations, annotations_path)
     metric_battles = reference_scoring_battles(prepared.reference_pool, outcomes)
-    write_annotations(metric_battles, result_dir / filenames.BATTLES)
+    write_annotations(metric_battles, battles_path)
     metric_results = calculate_metrics(
         metric_battles,
         metrics,
@@ -260,8 +262,8 @@ def run_meta_eval(
         report,
         model=cfg.judge.model,
         artifacts={
-            "metric_data": result_dir / filenames.BATTLES,
-            "annotations": result_dir / filenames.ANNOTATIONS,
+            "metric_data": battles_path,
+            "annotations": annotations_path,
         },
     )
     return (

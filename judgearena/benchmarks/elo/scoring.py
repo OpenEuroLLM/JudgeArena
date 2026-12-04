@@ -61,7 +61,7 @@ class BradleyTerryMetric:
             raise ValueError("reference_pref_col must be 'reference_pref' or 'pref'")
 
     def reference_preferences(self, references: pd.DataFrame) -> pd.Series:
-        """Read the configured historical outcome, preserving any missing values."""
+        """Read the configured reference preference, preserving any missing values."""
         if self.reference_pref_col not in references:
             raise ValueError(
                 f"Reference battles are missing the selected preference column "
@@ -103,35 +103,35 @@ class BradleyTerryMetric:
         seed: int = 0,
         reference_battles: pd.DataFrame | None = None,
     ) -> dict[str, object]:
-        """Fit the candidate from judged battles and any supplied reference labels."""
+        """Rate the reference models alone or score a candidate with a frozen or joint fit."""
         missing = sorted({"model_a", "model_b"} - set(battles))
         if missing:
             raise ValueError(f"Bradley-Terry battles are missing columns: {missing}.")
 
         # Without role metadata, a plain pref-only table is generic point
-        # scoring. Recorded reference labels identify a historical table.
+        # scoring. Recorded reference labels identify a reference table.
         scoring_battles = battles.reset_index(drop=True)
         if "evaluation_model" in battles:
-            historical = scoring_battles.evaluation_model.isna()
+            is_reference = scoring_battles.evaluation_model.isna()
         else:
-            historical = pd.Series(
+            is_reference = pd.Series(
                 reference_battles is None
                 and ("reference_pref" in battles or self.reference_pref_col == "pref"),
                 index=scoring_battles.index,
             )
         scoring_battles["rating_pref"] = np.nan
-        if historical.any():
-            scoring_battles.loc[historical, "rating_pref"] = self.reference_preferences(
-                scoring_battles.loc[historical]
+        if is_reference.any():
+            scoring_battles.loc[is_reference, "rating_pref"] = (
+                self.reference_preferences(scoring_battles.loc[is_reference])
             )
-        if not historical.all():
+        if not is_reference.all():
             candidate_col = "pref" if self.soft else "pref_hard"
             if candidate_col not in battles:
                 raise ValueError(
                     f"Bradley-Terry battles are missing columns: {[candidate_col]}."
                 )
-            scoring_battles.loc[~historical, "rating_pref"] = preference_values(
-                scoring_battles.loc[~historical, candidate_col]
+            scoring_battles.loc[~is_reference, "rating_pref"] = preference_values(
+                scoring_battles.loc[~is_reference, candidate_col]
             )
         if reference_battles is not None:
             references = reference_battles.assign(
@@ -141,11 +141,12 @@ class BradleyTerryMetric:
             scoring_battles = pd.concat(
                 [scoring_battles, references], ignore_index=True
             )
-            historical = pd.concat(
-                [historical, pd.Series(True, index=references.index)], ignore_index=True
+            is_reference = pd.concat(
+                [is_reference, pd.Series(True, index=references.index)],
+                ignore_index=True,
             )
-        if historical.any():
-            reference_rows = scoring_battles.loc[historical]
+        if is_reference.any():
+            reference_rows = scoring_battles.loc[is_reference]
             valid = reference_rows.dropna(subset=["rating_pref"])
             missing_models = (
                 set(reference_rows.model_a) | set(reference_rows.model_b)
@@ -158,60 +159,39 @@ class BradleyTerryMetric:
             if self.reference_min_battles:
                 valid = valid.loc[has_support(valid, self.reference_min_battles)]
             scoring_battles = scoring_battles.loc[
-                ~historical | scoring_battles.index.isin(valid.index)
+                ~is_reference | scoring_battles.index.isin(valid.index)
             ]
-        if len(historical) and historical.all():
-            ratings = fit_reference_ratings(
-                scoring_battles,
-                pref_col="rating_pref",
-                baseline_model=self.baseline_model,
-            )
-            result = {"ratings": ratings}
-            if self.n_bootstraps:
-                if (
-                    self.bootstrap_group not in scoring_battles
-                    or scoring_battles[self.bootstrap_group].isna().any()
-                ):
-                    raise ValueError(
-                        f"Reference bootstraps require a nonmissing {self.bootstrap_group!r} column."
-                    )
-                draws = reference_intervals(
-                    scoring_battles,
-                    baseline=self.baseline_model,
-                    bootstraps=self.n_bootstraps,
-                    seed=seed,
-                    group_col=self.bootstrap_group,
-                    pref_col="rating_pref",
+        if not is_reference.empty and is_reference.all():
+            return self._calculate_references(scoring_battles, seed=seed)
+        evaluation_model = None
+        if "evaluation_model" in scoring_battles:
+            candidates = scoring_battles.evaluation_model.dropna().unique()
+            if len(candidates) != 1:
+                raise ValueError(
+                    "Bradley-Terry requires exactly one model under evaluation."
                 )
-                result["bootstrap_ratings"] = draws.to_dict("records")
-            return result
-        if self.fit_mode == "frozen":
-            return self._calculate_frozen(
-                scoring_battles,
-                seed=seed,
+            evaluation_model = str(candidates[0])
+            if self.fit_mode == "frozen":
+                return self._calculate_frozen(
+                    scoring_battles, evaluation_model, seed=seed
+                )
+        elif self.fit_mode == "frozen" or self.n_bootstraps:
+            raise ValueError(
+                "Frozen or bootstrapped candidate fits require an evaluation_model column."
             )
+
         point_ratings = fit_bradley_terry(
             scoring_battles, pref_col="rating_pref", baseline_model=self.baseline_model
         )
-        if "evaluation_model" not in scoring_battles:
-            if self.n_bootstraps > 0:
-                raise ValueError(
-                    "Bootstrapped Bradley-Terry battles require an evaluation_model column."
-                )
+        if evaluation_model is None:
             return {"ratings": point_ratings}
 
-        evaluation_models = scoring_battles["evaluation_model"].dropna().unique()
-        if len(evaluation_models) != 1:
-            raise ValueError(
-                "Bradley-Terry requires exactly one model under evaluation."
-            )
-        evaluation_model = str(evaluation_models[0])
         rng = np.random.default_rng(seed)
 
         reference_battles = scoring_battles.loc[
             scoring_battles.evaluation_model.isna()
         ].dropna(subset=["rating_pref"])
-        # A joint fit can anchor on the candidate. A historical-only comparison cannot.
+        # A joint fit can anchor on the candidate. A reference-only fit cannot.
         fitted_references = {}
         if not reference_battles.empty and (
             self.baseline_model is None
@@ -295,17 +275,43 @@ class BradleyTerryMetric:
             "reference_anchor_battles": len(reference_battles),
         }
 
+    def _calculate_references(
+        self, battles: pd.DataFrame, *, seed: int
+    ) -> dict[str, object]:
+        """Rate the reference models and optionally bootstrap their ratings."""
+        ratings = fit_reference_ratings(
+            battles,
+            pref_col="rating_pref",
+            baseline_model=self.baseline_model,
+        )
+        result: dict[str, object] = {"ratings": ratings}
+        if self.n_bootstraps:
+            if (
+                self.bootstrap_group not in battles
+                or battles[self.bootstrap_group].isna().any()
+            ):
+                raise ValueError(
+                    f"Reference bootstraps require a nonmissing {self.bootstrap_group!r} column."
+                )
+            draws = reference_intervals(
+                battles,
+                baseline=self.baseline_model,
+                bootstraps=self.n_bootstraps,
+                seed=seed,
+                group_col=self.bootstrap_group,
+                pref_col="rating_pref",
+            )
+            result["bootstrap_ratings"] = draws.to_dict("records")
+        return result
+
     def _calculate_frozen(
         self,
         battles: pd.DataFrame,
+        candidate: str,
         *,
         seed: int,
     ) -> dict[str, object]:
         """Hold the fitted reference ratings fixed while scoring the candidate."""
-        candidates = battles["evaluation_model"].dropna().unique()
-        if len(candidates) != 1:
-            raise ValueError("Frozen Elo requires exactly one model under evaluation.")
-        candidate = str(candidates[0])
         judgments = battles.loc[battles.evaluation_model.notna()]
 
         def fit(
