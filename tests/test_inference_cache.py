@@ -251,6 +251,7 @@ def test_cache_descriptor_validation_still_fails_loudly(tmp_path, monkeypatch):
 
 def test_progress_batches_share_loop_and_replay(tmp_path, monkeypatch):
     import asyncio
+    from concurrent.futures import ThreadPoolExecutor
 
     class AsyncModel:
         loop = None
@@ -266,10 +267,16 @@ def test_progress_batches_share_loop_and_replay(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "make_model", lambda *a, **kw: backend)
     cache = CompletionInferenceCache(tmp_path, "progress")
     model = prepare_model("Dummy/progress", cache=cache)
-    for item in ("direct", "reversed"):
-        assert do_inference(
-            model, [item], use_tqdm=True, cache_row_metadata=[{"instruction_id": item}]
-        ) == [item]
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        for item in ("direct", "reversed"):
+            assert worker.submit(
+                do_inference,
+                model,
+                [item],
+                use_tqdm=True,
+                cache_row_metadata=[{"instruction_id": item}],
+            ).result() == [item]
+    assert backend.loop.is_closed()
     monkeypatch.setattr(
         models, "make_model", lambda *a, **kw: pytest.fail("cache miss")
     )

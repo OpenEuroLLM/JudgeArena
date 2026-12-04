@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import atexit
 import json
 import math
 import os
@@ -15,6 +14,7 @@ from contextvars import copy_context
 from dataclasses import replace
 from threading import local
 from urllib import request
+from weakref import finalize
 
 from langchain_community.llms import LlamaCpp
 from langchain_core.messages import AIMessage
@@ -45,7 +45,15 @@ from judgearena.utils.io import safe_parse_int
 
 logger = get_logger(__name__)
 
-# HTTP clients keep connections tied to their event loop across inference batches.
+
+class _ThreadInferenceRuntime:
+    """Keep HTTP clients on one loop until their worker thread exits."""
+
+    def __init__(self):
+        self.runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+        finalize(self, self.runner.close)
+
+
 _inference_runtime = local()
 
 _CACHE_OPERATION_ERRORS = (OSError, sqlite3.Error, DatabaseError)
@@ -808,11 +816,10 @@ def _run_backend_inference(
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-        if not hasattr(_inference_runtime, "runner"):
-            _inference_runtime.runner = asyncio.Runner()
-            atexit.register(_inference_runtime.runner.close)
+        if not hasattr(_inference_runtime, "worker"):
+            _inference_runtime.worker = _ThreadInferenceRuntime()
         with logging_redirect_tqdm(), tqdm(total=len(inputs)) as pbar:
-            res = _inference_runtime.runner.run(
+            res = _inference_runtime.worker.runner.run(
                 process_with_real_progress(
                     chat_model=chat_model, inputs=inputs, pbar=pbar
                 ),
