@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _prepare_arena_battles(data: PreferenceData, *, task: str) -> pd.DataFrame:
+def _prepare_reference_battles(data: PreferenceData, *, task: str) -> pd.DataFrame:
     """Select reference comparisons and retain physical battle identities."""
     if not isinstance(data, PreferenceData):
         raise MetaEvalSamplingError(
@@ -61,7 +61,7 @@ def _prepare_arena_battles(data: PreferenceData, *, task: str) -> pd.DataFrame:
 def run_meta_eval(
     cfg: RunConfig, task: ResolvedTaskSpec | None = None, *, data=None, output_dir=None
 ) -> dict[str, object]:
-    """Sample arena battles, judge them, and run configured meta metrics."""
+    """Compare the judge's preferences with the supplied labels on sampled pairs."""
     cfg = cfg.for_task(task)
     task = cfg.resolved_task
     protocol = task.spec.protocol
@@ -84,12 +84,11 @@ def run_meta_eval(
     )
     metrics = build_metrics(protocol.scoring.metrics)
 
-    arena = protocol.arena or task.task
-    logger.info("Loading reference battles from %s", arena)
+    logger.info("Preparing reference comparisons for %s", task.task)
     data = (data if data is not None else load_task_data(task)).select(filters)
-    arena_battles = _prepare_arena_battles(data, task=cfg.task)
+    reference_battles = _prepare_reference_battles(data, task=cfg.task)
     top_models, top_pool = select_top_models(
-        arena_battles, top_models=cfg.meta_eval.top_models
+        reference_battles, top_models=cfg.meta_eval.top_models
     )
     sample = sample_battles_per_model(
         top_pool,
@@ -133,7 +132,6 @@ def run_meta_eval(
     )
     report = MetaEvalReport(
         task=cfg.task,
-        arena=arena,
         judge_model=cfg.judge.model,
         prompt_preset=resolved_prompt.preset_name,
         languages=filters.get("lang", []),

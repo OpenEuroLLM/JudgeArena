@@ -50,10 +50,10 @@ def _config(tmp_path: Path) -> RunConfig:
     )
 
 
-def test_prepare_arena_battles_drops_self_comparisons():
+def test_prepare_reference_battles_drops_self_comparisons():
     arena = _arena().iloc[:2].copy()
     arena.loc[0, "model_b"] = arena.loc[0, "model_a"]
-    prepared = runner_module._prepare_arena_battles(
+    prepared = runner_module._prepare_reference_battles(
         PreferenceData.from_battles(arena),
         task="meta-eval-test",
     )
@@ -61,7 +61,7 @@ def test_prepare_arena_battles_drops_self_comparisons():
 
 
 @pytest.mark.parametrize("battle_ids", [["ab", "ac"], ["ab", "ab"], ["ab", None]])
-def test_prepare_arena_battles_preserves_unique_physical_ids(battle_ids):
+def test_prepare_reference_battles_preserves_unique_physical_ids(battle_ids):
     arena = (
         _arena()
         .iloc[:2]
@@ -78,7 +78,7 @@ def test_prepare_arena_battles_preserves_unique_physical_ids(battle_ids):
             PreferenceData.from_battles(arena)
         return
     data = PreferenceData.from_battles(arena)
-    prepared = runner_module._prepare_arena_battles(data, task="test")
+    prepared = runner_module._prepare_reference_battles(data, task="test")
     assert prepared["battle_id"].tolist() == ["ab", "ac"]
 
 
@@ -135,7 +135,7 @@ def test_meta_eval_scores_renders_and_saves(tmp_path, monkeypatch, capsys):
     assert battles.loc[~battles["sampled"], "pref"].isna().all()
 
     saved = json.loads(result_path.read_text())
-    assert saved["arena"] == "meta-eval-comparia"
+    assert "arena" not in saved
     agreement = saved["metrics"]["meta_eval_agreement"]["all"]
     correct = sample.iloc[1:]["reference_pref"].eq(0.0).sum()
     assert agreement["accuracy_attempted"] == pytest.approx(correct / len(sample))

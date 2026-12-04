@@ -832,7 +832,7 @@ def test_graph_sampling_and_judge_settings_do_not_depend_on_metrics(
     artifacts = manifest["artifacts"]
     report = json.loads((first.parent / artifacts["report"]).read_text())
     assert report["report_type"] == "ComparisonReport"
-    assert report["arena"] == "elo-comparia"
+    assert report["task"] == "elo-comparia"
     assert report["metrics"]["count_rows"] == {"count": 6}
     judgments = read_metric_data(first.parent / artifacts["metric_data"])
     references = read_metric_data(first.parent / artifacts["reference_battles"])

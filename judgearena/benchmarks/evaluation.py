@@ -411,7 +411,7 @@ def _save_evaluation(
         )
     elif panel is not None:
         report = ComparisonReport(
-            arena=cfg.resolved_task.task,
+            task=cfg.resolved_task.task,
             judge_model=cfg.judge.model,
             metrics=result.scores,
             num_battles=len(panel),
