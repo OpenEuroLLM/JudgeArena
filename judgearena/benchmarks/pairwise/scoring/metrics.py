@@ -21,10 +21,10 @@ BOOTSTRAP_SEED = 0
 CONFIDENCE_LEVEL = 0.95
 
 
-def _preferences(battles: pd.DataFrame, column: str = "pref") -> pd.Series:
-    if column not in battles:
-        raise ValueError(f"Pairwise metrics require a {column!r} column.")
-    return preference_values(battles[column])
+def _preferences(battles: pd.DataFrame) -> pd.Series:
+    if "pref" not in battles:
+        raise ValueError("Pairwise metrics require a 'pref' column.")
+    return preference_values(battles["pref"])
 
 
 def _format_winrate(value: object) -> str:
@@ -37,17 +37,8 @@ def _format_winrate(value: object) -> str:
 class PairwiseWinRateMetric:
     """Configured candidate win-rate calculation."""
 
-    reference_pref_col: str = "reference_pref"
-
-    def calculate(
-        self, battles: pd.DataFrame, *, historical_battles: pd.DataFrame | None = None
-    ) -> dict[str, object]:
-        pref_col = "pref"
-        if historical_battles is not None:
-            battles = historical_battles
-            pref_col = self.reference_pref_col
-        frame = _pairwise_view(battles, pref_col=pref_col)
-        preferences = _preferences(frame, pref_col)
+    def calculate(self, battles: pd.DataFrame) -> dict[str, object]:
+        preferences = _preferences(_pairwise_view(battles))
         return compute_pref_summary(preferences).to_dict()
 
     @staticmethod

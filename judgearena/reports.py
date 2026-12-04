@@ -39,12 +39,27 @@ class Report(BaseModel, abc.ABC):
     def to_dict(self) -> dict:
         return self.model_dump(exclude_none=True)
 
-    def save(self, path: str | Path) -> Path:
+    def save(
+        self,
+        path: str | Path,
+        *,
+        model: str | None = None,
+        artifacts: dict[str, str] | None = None,
+        files: dict[str, str] | None = None,
+    ) -> Path:
+        """Save the report with optional run artifacts and their checksums."""
         from judgearena.artifacts import to_jsonable
 
         output = Path(path)
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(to_jsonable(self.to_dict()), indent=2) + "\n")
+        payload = self.to_dict()
+        if model is not None:
+            payload["model"] = model
+        if artifacts is not None:
+            payload["artifacts"] = artifacts
+        if files is not None:
+            payload["files"] = files
+        output.write_text(json.dumps(to_jsonable(payload), indent=2) + "\n")
         return output
 
 

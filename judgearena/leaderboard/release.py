@@ -12,14 +12,11 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from judgearena.artifacts import filenames
-from judgearena.artifacts.evaluation import file_checksum as checksum
-from judgearena.artifacts.evaluation import verify_files
 from judgearena.artifacts.prepared import (
     import_recorded_panel,
     write_recorded_inputs,
 )
-from judgearena.artifacts.run import prepare_run_directory
-from judgearena.benchmarks.elo.references import read_reference_ratings
+from judgearena.artifacts.run import file_checksums, prepare_run_directory, verify_files
 from judgearena.benchmarks.registry import resolve_benchmark
 
 if TYPE_CHECKING:
@@ -28,46 +25,21 @@ if TYPE_CHECKING:
     from judgearena.leaderboard.settings import LeaderboardSettings
 
 
-def bootstrap_settings(manifest: dict[str, Any]) -> dict[str, Any]:
-    """Return the common seed and per-method replicate counts for frozen ratings."""
-    methods = manifest.get("rating_metrics", [])
-    if not methods:
-        return {}
-    return {
-        "bootstrap_seed": manifest["bootstrap_seed"],
-        "n_bootstraps": {method["name"]: method["n_bootstraps"] for method in methods},
-    }
-
-
 def load_manifest(path: str | Path) -> dict[str, Any]:
     """Load the release declaration after verifying all files listed in its manifest."""
     path = Path(path)
     manifest = json.loads((path / filenames.RELEASE_MANIFEST).read_text())
-    # Development releases used 2 for saved ratings and 3 for the current layout.
-    if manifest["schema_version"] not in (1, 2, 3):
-        raise ValueError("Unsupported leaderboard schema version")
+    if manifest.get("schema_version") != 1:
+        raise ValueError(
+            "Unsupported leaderboard schema version; recreate the release."
+        )
+    if (
+        not {"input", "opponent_models", "metrics", "files", "version"}
+        <= manifest.keys()
+    ):
+        raise ValueError("Incomplete leaderboard manifest; recreate the release.")
     verify_files(path, manifest["files"])
-    if "opponent_models" not in manifest:
-        # Older manifests included models that appear only in historical battles.
-        if manifest["input"] == "graph":
-            opponents = pd.read_parquet(
-                path / filenames.PANEL, columns=["opponent_model"]
-            )
-            manifest["opponent_models"] = opponents.opponent_model.unique().tolist()
-        elif manifest["input"] == "baseline":
-            opponents = pd.read_parquet(
-                path / filenames.MODEL_OUTPUTS, columns=["model"]
-            )
-            manifest["opponent_models"] = opponents.model.unique().tolist()
-        else:
-            manifest["opponent_models"] = []
     return manifest
-
-
-def load_release(path: str | Path) -> tuple[dict[str, Any], pd.DataFrame]:
-    """Return the verified manifest and its reference ratings, if any."""
-    manifest = load_manifest(path)
-    return manifest, read_reference_ratings(Path(path), manifest)
 
 
 @contextmanager
@@ -97,11 +69,7 @@ def write_manifest(cfg: RunConfig, output: Path, **metadata: Any) -> dict[str, A
         metrics=[
             m.model_dump(mode="json") for m in cfg.resolved_protocol.scoring.metrics
         ],
-        files={
-            str(p.relative_to(output)): checksum(p)
-            for p in sorted(output.rglob("*"))
-            if p.is_file()
-        },
+        files=file_checksums(output, include_logs=True),
     )
     (output / filenames.RELEASE_MANIFEST).write_text(
         json.dumps(manifest, indent=2) + "\n"
@@ -166,7 +134,6 @@ def create_release(
 def release_inputs(
     release: str | Path,
     manifest: dict[str, Any],
-    ratings: pd.DataFrame | None = None,
     model_outputs: pd.DataFrame | None = None,
     *,
     cfg: RunConfig | None = None,
@@ -174,19 +141,8 @@ def release_inputs(
     """Restore data and keyword arguments for run_benchmark from a verified release.
 
     Pass the submission config to select its stage. By default, use the saved
-    evaluation config. Older releases can reuse ratings returned by load_release.
+    evaluation config.
     """
-    if cfg is None and manifest["schema_version"] == 2:
-        # These releases predate runner dispatch and carry their scoring specs in the manifest.
-        if manifest["input"] == "meta_eval":
-            from judgearena.benchmarks.meta_eval.runner import read_meta_inputs
-
-            return read_meta_inputs(release, manifest, model_outputs=model_outputs)
-        from judgearena.artifacts.prepared import read_answer_inputs
-
-        return read_answer_inputs(
-            release, manifest, model_outputs=model_outputs, ratings=ratings
-        )
     if cfg is None:
         from judgearena.config import PreparationConfig, load_config
 
@@ -196,11 +152,4 @@ def release_inputs(
         )
     assert cfg.resolved_task is not None
     adapter = resolve_benchmark(cfg.resolved_task).adapter
-    options = (
-        {"ratings": ratings}
-        if ratings is not None and manifest.get("rating_metrics")
-        else {}
-    )
-    return adapter.read_inputs(
-        release, manifest, cfg=cfg, model_outputs=model_outputs, **options
-    )
+    return adapter.read_inputs(release, manifest, cfg=cfg, model_outputs=model_outputs)

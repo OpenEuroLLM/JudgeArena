@@ -10,13 +10,7 @@ import numpy as np
 import pandas as pd
 
 from judgearena.artifacts import filenames
-from judgearena.artifacts.run import read_metric_data, write_annotations
-from judgearena.benchmarks.elo.references import (
-    read_reference_ratings,
-)
-from judgearena.benchmarks.elo.scoring import (
-    frozen_metric_inputs,
-)
+from judgearena.artifacts.run import write_annotations
 from judgearena.benchmarks.inputs import SelectedInputs, select_inputs
 from judgearena.benchmarks.pairwise.calibration import freeze_preference_temperature
 from judgearena.benchmarks.pairwise.graph import (
@@ -30,7 +24,6 @@ from judgearena.datasets.data import (
     CompletionData,
     restore_nested_columns,
 )
-from judgearena.tasks.schema import MetricSpec
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
@@ -223,7 +216,6 @@ def read_answer_inputs(
     *,
     model_outputs: pd.DataFrame | None = None,
     cfg: RunConfig | None = None,
-    ratings: pd.DataFrame | None = None,
 ) -> tuple[CompletionData, dict[str, Any]]:
     """Bind the saved instructions, opponents and scoring inputs for the requested stage."""
     from judgearena.benchmarks.pairwise.baselines import BaselinePlan
@@ -256,7 +248,7 @@ def read_answer_inputs(
             )
             panel = rows.reset_index(drop=True)
         else:
-            # Previously saved and manually curated panels identify prompts by battle ID.
+            # Manually curated panels identify prompts by battle ID.
             panel = rows.set_index("battle_id", drop=False).drop(
                 columns="reference_pref", errors="ignore"
             )
@@ -267,11 +259,7 @@ def read_answer_inputs(
 
     evaluate = cfg is None or cfg.stage != "generate"
     history = None
-    if (
-        evaluate
-        and manifest["schema_version"] != 2
-        and filenames.REFERENCE_BATTLES in manifest["files"]
-    ):
+    if evaluate and filenames.REFERENCE_BATTLES in manifest["files"]:
         history = restore_nested_columns(
             pd.read_parquet(release / filenames.REFERENCE_BATTLES)
         )
@@ -282,34 +270,4 @@ def read_answer_inputs(
         history=history,
         sampling_metadata={"sampling_mode": "fixed"} if panel is not None else None,
     )
-    options: dict[str, Any] = {"prepared": prepared}
-    if evaluate and manifest["schema_version"] == 2:
-        methods = manifest.get("rating_metrics", [])
-        requests = (
-            cfg.resolved_protocol.scoring.metrics
-            if cfg is not None
-            else [MetricSpec.model_validate(spec) for spec in manifest["metrics"]]
-        )
-        runtime = {}
-        if methods:
-            if ratings is None:
-                ratings = read_reference_ratings(release, manifest)
-            metrics, runtime = frozen_metric_inputs(
-                requests,
-                ratings=ratings,
-                methods=methods,
-                group_by=manifest.get("group_by", "lang"),
-            )
-            options["metrics"] = metrics
-        if filenames.SCORING_REFERENCES in manifest["files"]:
-            references = read_metric_data(release / filenames.SCORING_REFERENCES)
-            shared: dict[str, object] = {"reference_battles": references}
-            if plan is None:
-                shared["references"] = sorted(
-                    set(references.model_a) | set(references.model_b)
-                )
-            for request in requests:
-                runtime.setdefault(request.name or request.metric, shared)
-        if runtime:
-            options["metric_runtime"] = runtime
-    return CompletionData(instructions, model_outputs), options
+    return CompletionData(instructions, model_outputs), {"prepared": prepared}

@@ -18,7 +18,7 @@ from judgearena.datasets.data import PreferenceData
 from judgearena.leaderboard.evaluate import evaluate_release
 from judgearena.leaderboard.release import (
     create_release,
-    load_release,
+    load_manifest,
     prepare_release,
     release_inputs,
 )
@@ -33,7 +33,7 @@ def no_inference(*args, **kwargs):
 
 
 def metrics(output):
-    return json.loads((output / "evaluation.json").read_text())["metrics"]
+    return json.loads((output / "results.json").read_text())["metrics"]
 
 
 def fresh_replay(release, output, cache):
@@ -190,7 +190,7 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
         if request.name == "soft_elo":
             request.parameters["bootstrap_group"] = "session_id"
     create_release(cfg, battles, panel, release, version="v1")
-    manifest, _ = load_release(release)
+    manifest = load_manifest(release)
     assert manifest["schema_version"] == 1
     assert "ratings.parquet" not in manifest["files"]
     history = pd.read_parquet(release / "reference_battles.parquet")
@@ -243,16 +243,12 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
     else:
         assert "lang" not in table
 
-    # Adopt existing collections only after checking their entries.
     binding = collection / ".collection-release"
+    original = binding.read_bytes()
     binding.unlink()
-    original = entry.read_text()
-    entry.write_text(json.dumps({**json.loads(original), "version": "another-release"}))
-    with pytest.raises(ValueError, match="different release"):
+    with pytest.raises(ValueError, match="no release binding"):
         add_submission(release, output, collection)
-    assert not binding.exists()
-    entry.write_text(original)
-    assert add_submission(release, output, collection) == entry
+    binding.write_bytes(original)
     other = tmp_path / "other"
     evaluate_release(release, ModelArgs(name="Dummy/other"), other)
     with monkeypatch.context() as patch:
@@ -293,7 +289,7 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
         add_submission(release, output, collection)
     (release / "reference_battles.parquet").write_text("tampered")
     with pytest.raises(ValueError, match="checksum"):
-        load_release(release)
+        load_manifest(release)
 
 
 def test_frozen_breakdown_requires_grouped_reference_battles(tmp_path, arena):
@@ -666,7 +662,7 @@ def test_sampled_opponent_panel_replays_ordinary_run(arena, tmp_path, monkeypatc
         pd.read_parquet(unlabeled / "reference_battles.parquet").split_group.nunique()
         == 1
     )
-    assert "outcomes.parquet" not in load_release(unlabeled)[0]["files"]
+    assert "outcomes.parquet" not in load_manifest(unlabeled)["files"]
     evaluate_release(unlabeled, cfg.model, tmp_path / "winrate")
     assert (
         metrics(tmp_path / "winrate")["pairwise_win_rate"]
@@ -807,6 +803,24 @@ def test_missing_reference_pref_does_not_start_inference(arena, tmp_path, monkey
         evaluate_release(board, cfg.model, tmp_path / "submission")
     with pytest.raises(ValueError, match="pref"):
         run_benchmark(cfg, data=data, output_dir=tmp_path / "direct")
+
+
+def test_scoring_row_checksum(tmp_path):
+    import numpy as np
+
+    from judgearena.leaderboard.submissions import metric_data_checksum
+
+    checksum_data = pd.DataFrame({"pref": [0.5, 0.75], "model": ["a", "b"]})
+    checksum_path = tmp_path / "checksum.parquet"
+    checksum_data.to_parquet(checksum_path, index=False)
+    original = metric_data_checksum(checksum_path)
+    checksum_data[["model", "pref"]].to_parquet(
+        checksum_path, index=False, compression=None
+    )
+    assert metric_data_checksum(checksum_path) == original
+    checksum_data.loc[0, "pref"] = np.nextafter(0.5, 1.0)
+    checksum_data.to_parquet(checksum_path, index=False)
+    assert metric_data_checksum(checksum_path) != original
 
 
 def test_task_checker_replays_without_model_judge(tmp_path, monkeypatch):

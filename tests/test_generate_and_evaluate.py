@@ -337,7 +337,7 @@ def test_pairwise_bootstraps_use_run_seed(monkeypatch, tmp_path):
         )
         for _ in range(3)
     ]
-    saved = json.loads(next(tmp_path.glob("*/results-*.json")).read_text())
+    saved = json.loads(next(tmp_path.glob("*/results.json")).read_text())
     assert saved["metrics"]["bradley_terry"]["bootstrap_ratings"] == expected
 
 
@@ -370,7 +370,7 @@ def test_run_writes_roundtrippable_config(tmp_path, monkeypatch, caplog, failure
     assert len(pd.read_csv(next(tmp_path.glob("*/*-annotations.csv")))) == 2
     written = list(tmp_path.glob("*/config.yaml"))
     assert written, "config.yaml not written"
-    result = json.loads(next(tmp_path.glob("*/results-*.json")).read_text())
+    result = json.loads(next(tmp_path.glob("*/results.json")).read_text())
     metric = result["metrics"]["pairwise_win_rate"]
     if failure == "calculate":
         assert metric["error"] == "scorer unavailable"
@@ -542,7 +542,7 @@ def test_run_evaluation_weights_and_preserves_incomplete_alpaca_annotations(
     annotations = pd.read_csv(next(tmp_path.glob("*/*-annotations.csv")))
     assert annotations["judge_completion"].tolist() == ["M"] * 4
     assert annotations["parsed"].isna().tolist() == [False, True, False, True]
-    results = json.loads(next(tmp_path.glob("*/results-*.json")).read_text())
+    results = json.loads(next(tmp_path.glob("*/results.json")).read_text())
     metric = results["metrics"]["alpaca_eval_length_controlled"]
     assert judge_kwargs["top_logprobs"] == 5
     assert metric["num_missing"] == 2
@@ -570,7 +570,7 @@ def test_all_missing_alpaca_judgments_save_empty_results(monkeypatch, tmp_path, 
     annotations = pd.read_csv(next(tmp_path.glob("*/*-annotations.csv")))
     assert annotations["judge_completion"].tolist() == ["M", "M"]
     assert annotations["parsed"].isna().all()
-    results = json.loads(next(tmp_path.glob("*/results-*.json")).read_text())
+    results = json.loads(next(tmp_path.glob("*/results.json")).read_text())
     assert results["metrics"]["alpaca_eval_length_controlled"] == {}
     assert next(tmp_path.glob("*/run-metadata.v1.json")).is_file()
     assert "alpaca_eval_length_controlled: unavailable" in capsys.readouterr().out
@@ -1006,10 +1006,11 @@ def test_conversation_workflows_share_score_prompts_and_replay(
     cfg.run.result_folder = str(tmp_path / "replay")
     run_benchmark(cfg, data=data)
     if runner == "meta_eval":
-        assert (
-            json.loads(next((tmp_path / "replay").rglob("results.json")).read_text())
-            == result
+        replay = json.loads(
+            next((tmp_path / "replay").rglob("results.json")).read_text()
         )
+        assert replay.pop("files").keys() == result.pop("files").keys()
+        assert replay == result
 
 
 def test_minimum_score_grouping_requires_scoring_prompt():

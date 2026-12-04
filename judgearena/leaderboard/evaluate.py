@@ -10,7 +10,7 @@ import pandas as pd
 import yaml
 
 from judgearena.artifacts import filenames
-from judgearena.artifacts.evaluation import load_evaluation, verify_files
+from judgearena.artifacts.run import file_checksum, verify_files
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.config import (
     CandidateModelArgs,
@@ -18,12 +18,10 @@ from judgearena.config import (
     load_config,
 )
 from judgearena.leaderboard.release import (
-    bootstrap_settings,
-    checksum,
     load_manifest,
     release_inputs,
 )
-from judgearena.leaderboard.submissions import result_rows
+from judgearena.leaderboard.submissions import load_evaluation, result_rows
 from judgearena.log import get_logger
 
 if TYPE_CHECKING:
@@ -109,11 +107,6 @@ def evaluate_release(
         return result_path
 
     evaluation = load_evaluation(result_path)
-    for method in manifest.get("rating_metrics", []):
-        name = method["name"]
-        error = evaluation["metrics"][name].get("error")
-        if error:
-            raise ValueError(f"Cannot submit {name}: {error}")
     output = result_path.parent
     (output / filenames.SUBMISSION_RECEIPT).write_text(
         json.dumps(
@@ -122,9 +115,8 @@ def evaluate_release(
                 files=manifest["files"],
                 submission_files={
                     **evaluation["files"],
-                    result_path.name: checksum(result_path),
+                    result_path.name: file_checksum(result_path),
                 },
-                **bootstrap_settings(manifest),
             ),
             indent=2,
         )
