@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 
 import pandas as pd
 
-from judgearena.reports import BattleReport, EloReport
+from judgearena.reports import BattleReport, ComparisonReport
 from judgearena.utils.eval import PrefSummary, compute_pref_summary
 
 
@@ -48,10 +48,8 @@ def _summary(
 
 
 def test_report_compatibility_exports():
-    from judgearena.benchmarks.elo.runner import EloReport as RunnerEloReport
     from judgearena.utils.eval import BattleReport as UtilsBattleReport
 
-    assert RunnerEloReport is EloReport
     assert UtilsBattleReport is BattleReport
 
 
@@ -262,9 +260,9 @@ def test_battle_report_save_round_trip(tmp_path):
     assert loaded["report_type"] == "BattleReport"
 
 
-def test_eloreport_to_dict_envelope():
-    report = EloReport(
-        arena="chatbot-arena",
+def test_comparison_report_to_dict_envelope():
+    report = ComparisonReport(
+        task="chatbot-arena",
         judge_model="judge",
         metrics={"bradley_terry": {"ratings": {"my-model": 1000.0}}},
         num_battles=10,
@@ -274,12 +272,12 @@ def test_eloreport_to_dict_envelope():
 
     result = report.to_dict()
     assert result == {
-        "arena": "chatbot-arena",
+        "task": "chatbot-arena",
         "judge_model": "judge",
         "metrics": {"bradley_terry": {"ratings": {"my-model": 1000.0}}},
         "num_battles": 10,
         "model_name": "my-model",
         "sampling_metadata": {"sampling_mode": "head"},
         "schema_version": "2",
-        "report_type": "EloReport",
+        "report_type": "ComparisonReport",
     }
