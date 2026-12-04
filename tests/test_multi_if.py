@@ -4,6 +4,7 @@ import os
 import pandas as pd
 import pytest
 
+from judgearena.artifacts import filenames
 from judgearena.config import PreparationConfig
 from judgearena.datasets.data import CompletionData
 from judgearena.leaderboard.evaluate import evaluate_release
@@ -60,8 +61,8 @@ def test_multi_if_saved_conversations(tmp_path, monkeypatch):
         PreparedModel, "materialize", lambda *_: pytest.fail("Unexpected inference")
     )
     out = tmp_path / "result"
-    evaluate_release(release, model, out, answers=generated.parent / "answers.parquet")
-    scores = json.loads((out / "evaluation.json").read_text())["metrics"][
+    evaluate_release(release, model, out, answers=generated.parent / filenames.ANSWERS)
+    scores = json.loads((out / filenames.RESULTS).read_text())["metrics"][
         "instruction_following"
     ]
     assert scores["turn_2"]["overall"] == scores["turn_3"]["overall"] == 1
