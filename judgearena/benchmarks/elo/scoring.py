@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -21,22 +21,6 @@ from judgearena.benchmarks.elo.rating import (
     fit_reference_ratings,
     reference_intervals,
 )
-
-if TYPE_CHECKING:
-    from judgearena.benchmarks.scoring import ConfiguredMetrics
-    from judgearena.tasks.schema import MetricSpec
-
-
-class RatingMethod(TypedDict):
-    """Manifest settings for a fitted scale. Older releases omit grouping fields."""
-
-    name: str
-    soft: bool
-    reference_pref_col: NotRequired[Literal["pref", "reference_pref"]]
-    baseline_model: str | None
-    n_bootstraps: int
-    bootstrap_group: NotRequired[str]
-    breakdown_by: NotRequired[list[str]]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -102,8 +86,6 @@ class BradleyTerryMetric:
         runtime: Mapping[str, object],
     ) -> None:
         """Check the selected column unless the judge will supply it."""
-        if runtime.get("reference_ratings") is not None:
-            return
         prepared = runtime.get("reference_battles")
         if isinstance(prepared, pd.DataFrame):
             battles = prepared
@@ -119,8 +101,6 @@ class BradleyTerryMetric:
         battles: pd.DataFrame,
         *,
         seed: int = 0,
-        reference_ratings: pd.DataFrame | None = None,
-        rating_scopes: tuple[str | None, ...] = (None,),
         reference_battles: pd.DataFrame | None = None,
     ) -> dict[str, object]:
         """Fit the candidate from judged battles and any supplied reference labels."""
@@ -209,8 +189,6 @@ class BradleyTerryMetric:
             return self._calculate_frozen(
                 scoring_battles,
                 seed=seed,
-                reference_ratings=reference_ratings,
-                rating_scopes=rating_scopes,
             )
         point_ratings = fit_bradley_terry(
             scoring_battles, pref_col="rating_pref", baseline_model=self.baseline_model
@@ -322,14 +300,8 @@ class BradleyTerryMetric:
         battles: pd.DataFrame,
         *,
         seed: int,
-        reference_ratings: pd.DataFrame | None = None,
-        rating_scopes: tuple[str | None, ...] = (None,),
     ) -> dict[str, object]:
-        """Fit one candidate against model/rating rows for each requested scope.
-
-        None selects the overall scale. Each named column selects an independent
-        breakdown, fitting the candidate against the matching group's references.
-        """
+        """Hold the fitted reference ratings fixed while scoring the candidate."""
         candidates = battles["evaluation_model"].dropna().unique()
         if len(candidates) != 1:
             raise ValueError("Frozen Elo requires exactly one model under evaluation.")
@@ -350,35 +322,6 @@ class BradleyTerryMetric:
                 seed=seed,
             )
 
-        if reference_ratings is not None:
-            fields = [field for field in rating_scopes if field is not None]
-            result: dict[str, object] = {}
-            if None in rating_scopes:
-                pooled = reference_ratings.loc[
-                    reference_ratings[fields].isna().all(axis=1)
-                ]
-                result.update(
-                    fit(judgments, pooled.set_index("model").rating.to_dict())
-                )
-            if fields:
-                groups = {}
-                for field in fields:
-                    groups[field] = [
-                        {
-                            "group": group,
-                            "values": fit(
-                                frame,
-                                reference_ratings.loc[
-                                    reference_ratings[field].eq(group)
-                                ]
-                                .set_index("model")
-                                .rating.to_dict(),
-                            ),
-                        }
-                        for group, frame in judgments.groupby(field, sort=True)
-                    ]
-                result["groups"] = groups
-            return result
         reference_battles = battles.loc[battles.evaluation_model.isna()]
         references = fit_reference_ratings(
             reference_battles,
@@ -469,46 +412,3 @@ class BradleyTerryMetric:
         else:
             lines.append("No overlapping arena models to compute MAE.")
         return "\n".join(lines)
-
-
-def frozen_metric_inputs(
-    requests: Sequence[MetricSpec],
-    *,
-    ratings: pd.DataFrame,
-    methods: Sequence[RatingMethod],
-    group_by: str | None = None,
-) -> tuple[ConfiguredMetrics, dict[str, dict[str, object]]]:
-    """Return configured metrics and their named runtime inputs.
-
-    Each frozen metric receives its own method/model/rating rows and scope columns.
-    Older manifests use the single release-wide group_by column.
-    """
-    from judgearena.benchmarks.scoring import build_metrics
-
-    overrides = {
-        method["name"]: {
-            "fit_mode": "frozen",
-            # Releases predating this field always resampled split_group.
-            "bootstrap_group": method.get("bootstrap_group", "split_group"),
-            "n_bootstraps": method["n_bootstraps"],
-        }
-        for method in methods
-    }
-    runtime = {
-        method["name"]: {
-            "reference_ratings": ratings.loc[ratings.method.eq(method["name"])],
-            # Earlier releases fitted a single scope shared by all rating methods.
-            "rating_scopes": (None, *method["breakdown_by"])
-            if "breakdown_by" in method
-            else (group_by,),
-        }
-        for method in methods
-    }
-    # The frozen fitter already returns the configured groups.
-    requests = [
-        request.model_copy(update={"breakdown_by": ()})
-        if (request.name or request.metric) in overrides
-        else request
-        for request in requests
-    ]
-    return build_metrics(requests, parameter_overrides_by_metric=overrides), runtime

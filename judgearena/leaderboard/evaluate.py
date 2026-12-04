@@ -18,7 +18,6 @@ from judgearena.config import (
     load_config,
 )
 from judgearena.leaderboard.release import (
-    bootstrap_settings,
     load_manifest,
     release_inputs,
 )
@@ -108,11 +107,6 @@ def evaluate_release(
         return result_path
 
     evaluation = load_evaluation(result_path)
-    for method in manifest.get("rating_metrics", []):
-        name = method["name"]
-        error = evaluation["metrics"][name].get("error")
-        if error:
-            raise ValueError(f"Cannot submit {name}: {error}")
     output = result_path.parent
     (output / filenames.SUBMISSION_RECEIPT).write_text(
         json.dumps(
@@ -123,7 +117,6 @@ def evaluate_release(
                     **evaluation["files"],
                     result_path.name: file_checksum(result_path),
                 },
-                **bootstrap_settings(manifest),
             ),
             indent=2,
         )

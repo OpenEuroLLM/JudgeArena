@@ -28,7 +28,7 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
     import yaml
 
     from judgearena.cli import cli
-    from judgearena.leaderboard.release import load_release
+    from judgearena.leaderboard.release import load_manifest
     from judgearena.models import PreparedModel
     from judgearena.tasks.definitions.lmarena import dataset
 
@@ -87,7 +87,7 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
                 str(output),
             ]
         )
-        manifest, _ = load_release(output)
+        manifest = load_manifest(output)
         reference = pd.read_parquet(output / "reference_battles.parquet")
         panel = pd.read_parquet(output / "panel.parquet")
         assert len(reference) == 20
