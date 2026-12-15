@@ -9,6 +9,7 @@ from judgearena.prompts.registry import (
     register_prompt,
 )
 from judgearena.tasks.definitions.mt_bench.dataset import MTBenchAdapter
+from judgearena.tasks.definitions.mt_bench.human import MTBenchHumanAdapter
 
 HERE = Path(__file__).resolve().parent
 
@@ -32,3 +33,4 @@ register_prompt(
 
 
 register_dataset("mt_bench")(MTBenchAdapter)
+register_dataset("mt_bench_human")(MTBenchHumanAdapter)

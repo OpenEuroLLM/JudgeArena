@@ -1,0 +1,19 @@
+extends: _base.yaml
+task: meta-eval-mt-bench
+description: Measure judge agreement with human votes on MT-Bench replies.
+
+dataset:
+  adapter: mt_bench_human
+  sources:
+    judgments:
+      type: huggingface_dataset
+      repo_id: lmsys/mt_bench_human_judgments
+      revision: "f7d2896d2cc5d80f8b55c2bbc722613555233c25"
+      allow_patterns: [data/human-*.parquet]
+  outcome_preferences: {model_a: 0, model_b: 1, tie: 0.5}
+
+sampling: {top_models: 6}
+
+protocol:
+  judge:
+    default_prompt_preset: pairwise-final-turn
