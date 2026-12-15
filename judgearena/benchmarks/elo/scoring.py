@@ -77,6 +77,11 @@ class BradleyTerryMetric:
         if self.fit_mode == "frozen":
             return self._calculate_frozen(scoring_battles, seed=seed)
         labeled = scoring_battles.dropna(subset=["rating_pref"])
+        if "evaluation_model" in labeled:
+            history = labeled.loc[labeled.evaluation_model.isna()]
+            candidates = scoring_battles.evaluation_model.dropna().unique()
+            if history[["model_a", "model_b"]].isin(candidates).any().any():
+                raise ValueError("The candidate must not already be a reference model.")
         if not labeled.empty:
             require_connected_pool(labeled, (), context="Joint Elo")
         point_ratings = fit_bradley_terry(

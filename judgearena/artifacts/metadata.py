@@ -38,8 +38,10 @@ def to_jsonable(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, bool)):
         return value
     if isinstance(value, float):
-        # JSON standard does not support NaN/Inf; encode as null.
-        return value if math.isfinite(value) else None
+        # Infinite bounds have a direction. Only NaN means missing.
+        if math.isinf(value):
+            return str(value)
+        return None if math.isnan(value) else value
     if isinstance(value, (datetime,)):
         return value.isoformat()
     if isinstance(value, Path):
