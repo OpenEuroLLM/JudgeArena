@@ -58,9 +58,7 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
         sampling={"group_by": "lang", "per_group": 4},
     )
     for metric in config["protocol"]["scoring"]["metrics"]:
-        metric["parameters"].update(
-            baseline_model="a", n_bootstraps=10, reference_min_battles=1
-        )
+        metric["parameters"].update(baseline_model="a", n_bootstraps=10)
     config["leaderboard"] = {"version": "test"}
     path = tmp_path / "config.yaml"
     for source in ("reference_pref", "pref"):
@@ -72,19 +70,11 @@ def test_create_from_one_config_and_replay(tmp_path, monkeypatch):
         path.write_text(yaml.safe_dump(config))
         output = tmp_path / source
         command = ["leaderboard", "create", "--config", str(path)]
-        cli(
-            [
-                *command,
-                "--leaderboard.max_reference_comparisons",
-                "20",
-                "--output",
-                str(output),
-            ]
-        )
+        cli([*command, "--output", str(output)])
         manifest = load_manifest(output)
         reference = pd.read_parquet(output / "reference_battles.parquet")
         panel = pd.read_parquet(output / "panel.parquet")
-        assert len(reference) == 20
+        assert len(reference) == len(rows)
         assert panel.groupby("lang").size().to_dict() == {"en": 4, "de": 4}
         assert panel.opponent_model.equals(
             panel.model_a.where(panel.opponent_slot == "a", panel.model_b)

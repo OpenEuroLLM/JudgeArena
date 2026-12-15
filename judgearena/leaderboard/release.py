@@ -96,17 +96,12 @@ def prepare_release(
 ) -> dict[str, Any]:
     """Publish the task inputs, optionally importing a curated panel from the candidate directory."""
     require_evaluation_stage(cfg.stage)
-    options = settings.model_dump(exclude={"version"}, exclude_unset=True)
     with release_directory(output) as stage:
         if candidate is None:
             assert cfg.resolved_task is not None
             adapter = resolve_benchmark(cfg.resolved_task).adapter
-            cfg, metadata = adapter.prepare_inputs(cfg, stage, data=data, **options)
+            cfg, metadata = adapter.prepare_inputs(cfg, stage, data=data)
         else:
-            if settings.max_reference_comparisons is not None:
-                raise ValueError(
-                    "max_reference_comparisons requires task-provided recorded battles"
-                )
             cfg, metadata = import_recorded_panel(cfg, candidate, stage)
         return write_manifest(cfg, stage, version=settings.version, **metadata)
 

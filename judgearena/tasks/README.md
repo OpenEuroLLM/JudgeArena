@@ -207,6 +207,8 @@ intersected; empty selections raise an error.
 
 ## Recorded opponents and Elo
 
+Task YAML can set top-level `sampling` defaults. Experiment YAML and CLI flags override individual fields under `run.sampling`. For example, `sampling: {minimum_comparisons: 20}` keeps models with at least 20 recorded battles after filtering. The candidate's `limit` applies after this step.
+
 Arena tasks use `runner: pairwise` and `protocol.baseline.strategy: recorded_opponents`. Each sampled battle supplies one opponent answer. With named baselines, sampling selects instructions before pairing each with the selected baselines.
 
 ```yaml
@@ -226,7 +228,7 @@ protocol:
 groups. A total `run.sampling.limit` applies afterward and can reduce
 group coverage. Omit that total limit to retain each group’s quota. To draw a random sample instead, use `sampling: {method: random, limit: 100}` under `run`.
 
-Language filters select candidate battles. Overall reference ratings use the full task reference pool; a language breakdown uses references from that language.
+Language filters select candidate battles. Overall reference ratings use the filtered reference pool; a language breakdown uses references from that language.
 Metrics receive judged rows. A metric that also needs reference labels can declare a `reference_battles` keyword argument. Both tables are listed separately in `results.json` for graph runs.
 
 Set preference conversion and calibration under `protocol.judge`.

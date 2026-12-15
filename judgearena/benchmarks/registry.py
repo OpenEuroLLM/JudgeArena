@@ -37,7 +37,7 @@ class BenchmarkRunner(Protocol):
 class BenchmarkAdapter:
     """Pair a runner with its release preparation and restoration functions.
 
-    prepare_inputs takes a config, output directory and dataset options, then
+    prepare_inputs takes a config, output directory and optional dataset, then
     returns the execution config and additional release manifest fields.
     read_inputs takes a release directory, manifest and submission options,
     then returns data and keyword arguments for the runner.

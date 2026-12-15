@@ -31,6 +31,7 @@ from judgearena.tasks.schema.resolved import (
     TaskProvenance,
     TaskSelection,
 )
+from judgearena.tasks.schema.sampling import SamplingArgs
 from judgearena.tasks.schema.sources import (
     GitRawSource,
     HuggingFaceDatasetSource,
@@ -64,6 +65,7 @@ __all__ = [
     "ResolvedTaskSpec",
     "ResourceDigest",
     "RecordedOpponents",
+    "SamplingArgs",
     "ScoringSpec",
     "SingleAnswerProtocol",
     "SingleTurnGeneration",

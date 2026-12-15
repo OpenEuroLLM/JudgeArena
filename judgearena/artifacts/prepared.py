@@ -88,7 +88,6 @@ def prepare_answer_inputs(
     output: Path,
     *,
     data: CompletionData | None = None,
-    max_reference_comparisons: int | None = None,
 ) -> tuple[RunConfig, dict[str, object]]:
     """Save the task's selected prompts and opponents. Return its config and manifest fields."""
     from judgearena.datasets import load_task_data
@@ -96,9 +95,7 @@ def prepare_answer_inputs(
     if data is None:
         data = load_task_data(cfg.resolved_task)
     rng = np.random.default_rng(cfg.run.seed)
-    data, selected = select_inputs(
-        cfg, data, rng, max_reference_comparisons=max_reference_comparisons
-    )
+    data, selected = select_inputs(cfg, data, rng)
     if selected.recorded_panel is None:
         return write_completion_inputs(cfg, data, selected, output)
 

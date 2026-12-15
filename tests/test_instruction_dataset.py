@@ -583,3 +583,12 @@ def test_download_config_reuses_selected_revision_offline(monkeypatch, tmp_path)
     data = instruction_dataset.load_task_data(load_config(path).resolved_task)
     assert data.instructions["instruction"].tolist() == ["a" * 40]
     assert data.model_completion("saved").tolist() == ["answer"]
+
+
+def test_recorded_opponents_recheck_support_after_removing_sparse_models(battle_rows):
+    from judgearena.benchmarks.pairwise.graph import recorded_battles
+
+    # Dropping d leaves c with only one comparison.
+    rows = battle_rows.assign(model_a=["a", "b", "c"], model_b=["b", "c", "d"])
+    data = pairwise_data.PreferenceData.from_battles(pd.concat([rows, rows.iloc[:1]]))
+    assert recorded_battles(data, minimum=2).battle_id.tolist() == ["0", "3"]

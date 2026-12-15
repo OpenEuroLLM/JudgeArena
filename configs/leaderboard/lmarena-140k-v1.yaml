@@ -10,7 +10,7 @@ generation:
   truncate_judge_input_chars: null
 run:
   seed: 42
-  sampling: {group_by: lang, per_group: 100}
+  sampling: {group_by: lang, per_group: 100, minimum_comparisons: 50}
   use_tqdm: false
   filters:
     lang:
@@ -34,7 +34,6 @@ protocol:
         soft: false
         fit_mode: frozen
         baseline_model: gemma-3-27b-it
-        reference_min_battles: 50
         n_bootstraps: 200
     - metric: bradley_terry
       name: soft_elo
@@ -42,5 +41,4 @@ protocol:
         soft: true
         fit_mode: frozen
         baseline_model: gemma-3-27b-it
-        reference_min_battles: 50
         n_bootstraps: 200

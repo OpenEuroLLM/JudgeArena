@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import numpy as np
 import pandas as pd
 
-from judgearena.battles import swap_comparison_slots
+from judgearena.battles import has_support, swap_comparison_slots
 from judgearena.benchmarks.pairwise.comparisons import (
     assemble_comparisons,
     conversation_comparisons,
@@ -139,7 +139,7 @@ def opponent_panel(rows: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def recorded_battles(data: CompletionData) -> pd.DataFrame:
+def recorded_battles(data: CompletionData, *, minimum: int = 1) -> pd.DataFrame:
     """Keep usable battles and identify rows that share a session or prompt."""
     from judgearena.datasets.data import PreferenceData
 
@@ -150,6 +150,14 @@ def recorded_battles(data: CompletionData) -> pd.DataFrame:
     for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
         valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))
     battles = battles.loc[valid]
+    # Prune before sampling so every selected opponent belongs to the reference pool.
+    if minimum > 1:
+        while not (keep := has_support(battles, minimum)).all():
+            battles = battles.loc[keep]
+        if battles.empty:
+            raise ValueError(
+                f"No recorded opponents meet minimum_comparisons={minimum}."
+            )
     if "split_group" not in battles:
         return battles.assign(split_group=comparison_groups(battles))
     return battles
