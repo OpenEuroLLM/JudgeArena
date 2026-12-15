@@ -23,6 +23,7 @@ from judgearena.benchmarks.elo.rating import (
     reference_intervals,
     resample_clusters,
     strongly_connected,
+    valid_rating_draw,
 )
 
 
@@ -224,10 +225,14 @@ class BradleyTerryMetric:
                 )
             rng = np.random.default_rng(seed)
             clusters = list(labeled.groupby(group, sort=False).indices.values())
+            models = set(point_ratings)
             for positions in resample_clusters(clusters, self.n_bootstraps, rng):
+                sample = labeled.iloc[positions]
+                if not valid_rating_draw(sample, models, "rating_pref"):
+                    continue
                 bootstrap_ratings.append(
                     fit_bradley_terry(
-                        labeled.iloc[positions],
+                        sample,
                         pref_col="rating_pref",
                         baseline_model=self.baseline_model,
                     )

@@ -171,7 +171,14 @@ def test_bradley_terry_metric_reports_anchor_and_bootstrap_results():
     assert result["rating"] == result["ratings"]["candidate"]
     assert result["ratings"]["anchor-b"] == pytest.approx(1000)
     assert set(result["reference_ratings"]) == {"anchor-a", "anchor-b"}
-    assert len(result["bootstrap_ratings"]) == result["n_bootstraps"] == 3
+    assert result["n_bootstraps"] == 3
+    # One draw loses the anchor’s only win edge and another omits the candidate.
+    assert result["rating_n_bootstraps"] == len(result["bootstrap_ratings"]) == 1
+    anchored = BradleyTerryMetric(n_bootstraps=100, baseline_model="anchor-b")
+    draws = anchored.calculate(battles, seed=42)["bootstrap_ratings"]
+    assert draws and all(draw["anchor-b"] == pytest.approx(1000) for draw in draws)
+    with pytest.raises(ValueError, match="anchor"):
+        BradleyTerryMetric(baseline_model="missing").calculate(battles)
     assert result["evaluation_model"] == "candidate"
     assert result["battle_counts"]["candidate"] == 2
     grouped = BradleyTerryMetric(n_bootstraps=3, bootstrap_group="session")
