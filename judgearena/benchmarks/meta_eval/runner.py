@@ -100,11 +100,6 @@ def prepare_meta_eval(
     assert task is not None
     if not task.spec.judges_pairs:
         raise ValueError(f"Task {cfg.task!r} requires pairwise judge evaluation.")
-    if task.spec.protocol.judge.minimum_score_by:
-        raise ValueError(
-            "Meta-evaluation requires outcomes for the original reference comparisons; "
-            "minimum_score_by discards their reference labels."
-        )
     filters = resolve_dataset_filters(task, cfg.run.filters)
     data = (data if data is not None else load_task_data(task)).select(filters)
     pool = _prepare_reference_battles(data)

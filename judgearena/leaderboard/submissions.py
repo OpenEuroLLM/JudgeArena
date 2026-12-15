@@ -89,8 +89,10 @@ def add_submission(
     )
     model = result["model"]
     config = yaml.safe_load((submission / config_path).read_text())
-    # Judge submissions have no answer model. Both names are bound by the saved config.
-    evaluated_model = config["model"]["name"] or config["judge"]["model"]
+    target = config["resolved_task"]["spec"]["protocol"]["evaluate"]
+    evaluated_model = (
+        config["judge"]["model"] if target == "judge" else config["model"]["name"]
+    )
     if model != evaluated_model or model in manifest["opponent_models"]:
         raise ValueError(
             "Submission model does not match its config or is a reference model"

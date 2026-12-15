@@ -297,15 +297,12 @@ def prepare_pairwise_judging(
     instructions: pd.DataFrame,
     *,
     swap_mode: str | None = None,
-    use_tqdm: bool | None = None,
     available_columns=None,
-    preference_temperature=None,
     reference_battles=None,
     calibration_rng=None,
 ) -> tuple[Callable, float | None]:
     """Bind prompt preparation and outcome policy to the shared judging loop."""
     swap_mode = cfg.judge.swap_mode if swap_mode is None else swap_mode
-    use_tqdm = cfg.run.use_tqdm if use_tqdm is None else use_tqdm
     spec = cfg.preference_settings
     assert isinstance(spec, PairwiseJudgeSpec)
     if resolved_prompt.judging_mode == "single_answer":
@@ -322,7 +319,6 @@ def prepare_pairwise_judging(
             resolved_prompt,
             instructions,
             result_type=ParsedScore,
-            use_tqdm=use_tqdm,
             available_columns=sample_columns,
         )
         _require_columns(instructions, set(spec.minimum_score_by), "Score grouping")
@@ -333,12 +329,7 @@ def prepare_pairwise_judging(
             minimum_by=spec.minimum_score_by,
             temperature=spec.score_temperature,
         ), None
-    # Legacy calibration only ran on sampled reference graphs.
-    calibrate_temperature = spec.calibrate_temperature and (
-        reference_battles is not None
-        or cfg.resolved_task.spec.protocol.judge.calibrate_temperature is True
-    )
-    if calibrate_temperature and reference_battles is None:
+    if spec.calibrate_temperature and reference_battles is None:
         raise ValueError("Preference calibration requires reference comparisons")
     if spec.minimum_score_by:
         raise ValueError("minimum_score_by requires a single-answer scoring prompt.")
@@ -351,21 +342,18 @@ def prepare_pairwise_judging(
             cfg, resolved_prompt, instructions
         )
 
-    if preference_temperature is None:
-        preference_temperature = spec.preference_temperature
-
     def judge(model, comparisons, *, source_ids=None):
         annotations, outcomes, metadata = judge_pairwise_batches(
             model,
             comparisons,
             prepare(comparisons, source_ids=source_ids),
             swap_mode=swap_mode,
-            use_tqdm=use_tqdm,
+            use_tqdm=cfg.run.use_tqdm,
             aggregation=resolved_prompt.aggregation,
         )
 
-        temperature = preference_temperature
-        if calibrate_temperature and reference_battles is not None:
+        temperature = spec.preference_temperature
+        if spec.calibrate_temperature and reference_battles is not None:
             from judgearena.benchmarks.pairwise.calibration import (
                 calibrated_temperature,
             )

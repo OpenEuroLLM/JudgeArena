@@ -121,6 +121,23 @@ class PairwiseProtocol(StrictFrozenModel):
     judge: PairwiseJudgeSpec
     scoring: ScoringSpec
 
+    @model_validator(mode="after")
+    def _validate_judge_evaluation(self):
+        if self.evaluate == "judge":
+            if self.judge.calibrate_temperature:
+                raise ValueError(
+                    "calibrate_temperature requires a separate calibration pool."
+                )
+            if self.judge.annotate_references:
+                raise ValueError(
+                    "annotate_references is redundant when evaluating a judge."
+                )
+            if self.judge.minimum_score_by:
+                raise ValueError(
+                    "minimum_score_by discards the original reference labels."
+                )
+        return self
+
 
 class CheckerSpec(StrictFrozenModel):
     """A task-local Python judge for prepared single-answer samples."""

@@ -199,25 +199,18 @@ def test_meta_eval_requires_references_before_judge_build(
         runner_module.run_meta_eval(_config(tmp_path), task)
 
 
-def test_meta_eval_rejects_reference_losing_reduction_before_judging(
-    tmp_path, monkeypatch
-):
-    from dataclasses import replace
-
-    task = get_packaged_task("meta-eval-comparia")
-    spec = task.spec.model_dump()
-    spec["protocol"]["judge"].update(
-        default_prompt_preset="single-score", minimum_score_by=["battle_id"]
-    )
-    task = replace(task, spec=type(task.spec).model_validate(spec))
-    monkeypatch.setattr(
-        runner_module,
-        "load_task_data",
-        lambda task: PreferenceData.from_battles(_arena()),
-    )
-    monkeypatch.setattr(
-        "judgearena.benchmarks.execution.build_judge",
-        lambda *a, **kw: pytest.fail("Reject before judging"),
-    )
-    with pytest.raises(ValueError, match="minimum_score_by"):
-        runner_module.run_meta_eval(_config(tmp_path), task)
+@pytest.mark.parametrize(
+    "option, value",
+    [
+        ("minimum_score_by", ["battle_id"]),
+        ("calibrate_temperature", True),
+        ("annotate_references", True),
+    ],
+)
+def test_meta_eval_rejects_incompatible_judge_settings(option, value):
+    with pytest.raises(ValueError, match=option):
+        RunConfig(
+            task="meta-eval-comparia",
+            judge={"model": "Dummy/judge"},
+            protocol={"judge": {option: value}},
+        )
