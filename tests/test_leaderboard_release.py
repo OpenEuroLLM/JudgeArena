@@ -13,7 +13,7 @@ import yaml
 
 from judgearena.benchmarks.runner import run_benchmark
 from judgearena.cli import cli
-from judgearena.config import ModelArgs, RunConfig
+from judgearena.config import ModelArgs, PreparationConfig, RunConfig
 from judgearena.datasets.data import PreferenceData
 from judgearena.leaderboard.evaluate import evaluate_release
 from judgearena.leaderboard.release import (
@@ -543,8 +543,7 @@ class Metric:
         return str(values)
 """)
     config["protocol"]["judge"]["prompt"]["options"]["criteria_file"] = str(rubric)
-    cfg = RunConfig(
-        model={"name": "Dummy/candidate"},
+    cfg = PreparationConfig(
         **{k: v for k, v in config.items() if k != "leaderboard"},
     )
     task = cfg.resolved_task.spec.model_dump(mode="json")
@@ -553,9 +552,8 @@ class Metric:
         dict(metric="./components.py:Metric", name="custom", breakdown_by=["lang"])
     )
     (components.parent / "custom.yaml").write_text(yaml.safe_dump(task))
-    cfg = RunConfig(
+    cfg = PreparationConfig(
         resolved_task=load_tasks(components.parent.parent)["custom-quality"],
-        model=cfg.model,
         judge=cfg.judge,
         run=cfg.run,
     )

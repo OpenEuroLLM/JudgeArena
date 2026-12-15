@@ -21,5 +21,6 @@ MODEL_OUTPUTS = "model_outputs.parquet"
 REFERENCE_BATTLES = "reference_battles.parquet"
 HELDOUT_BATTLES = "heldout_battles.parquet"
 
+SAMPLE = "sample.parquet"
 REFERENCE_POOL = "reference_pool.parquet"
 SELECTION = "selection.json"

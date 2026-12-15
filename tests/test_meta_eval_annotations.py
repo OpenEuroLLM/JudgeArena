@@ -5,11 +5,9 @@ import pandas as pd
 import pytest
 from langchain_core.language_models.fake import FakeListLLM
 
-from judgearena.benchmarks.meta_eval.annotate import (
-    prepare_reference_comparisons,
-)
 from judgearena.benchmarks.meta_eval.runner import _prepare_reference_battles
 from judgearena.benchmarks.meta_eval.scoring import aggregate_battle_preferences
+from judgearena.benchmarks.pairwise.comparisons import prepare_reference_comparisons
 from judgearena.benchmarks.pairwise.judging import prepare_pairwise_judging
 from judgearena.cache.inference import JudgementInferenceCache
 from judgearena.cache.sqlite import JudgementCache
@@ -122,7 +120,7 @@ def test_annotation_preserves_parser_details_and_replays_battle_ids(
     if provided_id is not None:
         sample["battle_id"] = provided_id
     sample = _prepare_reference_battles(
-        normalize_battles(sample.assign(question_id="q1"), "arena"), task="test"
+        normalize_battles(sample.assign(question_id="q1"), "arena")
     )
     sample["instruction_id"] = "upstream-id"
     sample["conversation_a"] = "opaque source metadata"

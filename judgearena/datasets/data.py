@@ -36,9 +36,9 @@ class CompletionData:
     """Adapter output contract for indexed input rows and optional model completions.
 
     Attributes:
-        instructions: Input rows with unique, nonmissing row IDs. For supplied
-            judging, adapters normalize the text being judged to ``completion``;
-            ``instruction`` provides optional context. Model evaluation requires
+        instructions: Input rows with unique, nonmissing row IDs. For judge evaluation,
+            supply the fields the prompt reads, such as ``instruction`` alone
+            or ``instruction`` and ``completion``. Model evaluation requires
             ``instruction`` text and loads or generates ``completion`` separately.
             Other columns remain metadata and can be used by ``select()`` for
             filtering. Use stable IDs with matching types in output rows.
@@ -287,6 +287,14 @@ def with_instruction_metadata(
     return pd.concat([rows, extra], axis=1)
 
 
+def validate_model_columns(frame: pd.DataFrame) -> None:
+    """Anonymous pairs omit both identities. Named pairs must identify both answers."""
+    if "model_a" in frame or "model_b" in frame:
+        _require_columns(frame, {"model_a", "model_b"}, "Comparisons")
+        if frame[["model_a", "model_b"]].isna().any().any():
+            raise ValueError("Comparisons require model identities.")
+
+
 @dataclass(frozen=True)
 class PreferenceData(CompletionData):
     """Completion data with existing comparisons and optional reference preferences.
@@ -297,7 +305,7 @@ class PreferenceData(CompletionData):
       become string IDs; adapters should supply IDs stable across source reloads.
     - ``instruction_index``: an ID present in ``instructions.index``.
     - ``instruction``, ``completion_a``, ``completion_b``: prompt and answer text.
-    - ``model_a``, ``model_b``: nonmissing identities for the two answer slots.
+    - ``model_a``, ``model_b``: optional identities, required together for model ranking.
     - ``reference_pref`` (optional): numeric preference in [0, 1]; 0 favors A,
       0.5 is a tie, and 1 favors B. Intermediate values express soft preferences. Missing outcomes
       are allowed; values are normalized to floats.
@@ -324,16 +332,13 @@ class PreferenceData(CompletionData):
                 "instruction",
                 "completion_a",
                 "completion_b",
-                "model_a",
-                "model_b",
             },
             "Battles",
         )
         validate_instruction_ids(
             self.battles["instruction_index"], self.instructions.index, "Battles"
         )
-        if self.battles[["model_a", "model_b"]].isna().any().any():
-            raise ValueError("Battles require model identities.")
+        validate_model_columns(self.battles)
         battles = with_instruction_metadata(self.battles, self.instructions)
         if "battle_id" not in battles:
             battles["battle_id"] = pd.RangeIndex(len(battles)).astype(str)
@@ -360,8 +365,6 @@ class PreferenceData(CompletionData):
             battles,
             {
                 "instruction",
-                "model_a",
-                "model_b",
                 "completion_a",
                 "completion_b",
             },
@@ -382,6 +385,8 @@ class PreferenceData(CompletionData):
                 "Shared instruction IDs have conflicting instruction inputs."
             )
         instructions = unique_instructions.drop(columns=varying)
+        if "model_a" not in battles:
+            return cls(instructions, battles=battles)
         outputs = pd.concat(
             [
                 battles[

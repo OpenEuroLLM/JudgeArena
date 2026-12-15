@@ -337,32 +337,42 @@ def render_comparison_requests(comparisons, prompt, truncate_input_chars):
     ]
 
 
+def _single_fields(columns):
+    if columns is None:
+        return ()
+    fields = ("instruction",) if "instruction" in columns else ()
+    return (
+        fields + ("completion", "completion_text")
+        if "completion" in columns
+        else fields
+    )
+
+
 def render_single_requests(
     samples, *, prompt, truncate_input_chars, strip_thinking_before_judging
 ):
-    """Render a completion with optional instruction context and metadata."""
-    supplied = ("completion", "completion_text")
-    if "instruction" in samples:
-        supplied += ("instruction",)
-    validate_prompt_fields(prompt, samples.columns, supplied)
+    """Render the fields supplied by each example or generated answer."""
+    validate_prompt_fields(prompt, samples.columns, _single_fields(samples))
     inputs = []
     for row in samples.to_dict("records"):
-        fields = dict(
-            completion=truncate(
-                answer_text(
-                    row["completion"],
-                    row.get("messages"),
-                    strip_thinking=strip_thinking_before_judging,
+        fields = {}
+        if "completion" in row:
+            fields = dict(
+                completion=truncate(
+                    answer_text(
+                        row["completion"],
+                        row.get("messages"),
+                        strip_thinking=strip_thinking_before_judging,
+                    ),
+                    max_len=truncate_input_chars,
                 ),
-                max_len=truncate_input_chars,
-            ),
-            completion_text=truncate(
-                answer_text(
-                    row["completion"], strip_thinking=strip_thinking_before_judging
+                completion_text=truncate(
+                    answer_text(
+                        row["completion"], strip_thinking=strip_thinking_before_judging
+                    ),
+                    max_len=truncate_input_chars,
                 ),
-                max_len=truncate_input_chars,
-            ),
-        )
+            )
         if "instruction" in row:
             fields["instruction"] = row["instruction"]
         inputs.append({**row, **_prompt_fields(**fields)})
@@ -391,7 +401,11 @@ def prepare_single_answer_judging(
     renderers = []
     for prompt, ids in groups:
         prompt.validate_for(
-            "single_answer", result_type, inference_kwargs=cfg.judge_model_kwargs()
+            "single_answer",
+            result_type,
+            inference_kwargs=cfg.judge_model_kwargs()
+            if cfg.judge.model is not None
+            else None,
         )
         kwargs = dict(
             truncate_input_chars=cfg.generation.truncate_judge_input_chars,
@@ -406,10 +420,9 @@ def prepare_single_answer_judging(
                 raise ValueError(
                     "Independent judging requires a parser and a renderable prompt."
                 )
-            supplied = ("completion", "completion_text")
-            if available_columns is not None and "instruction" in available_columns:
-                supplied += ("instruction",)
-            validate_prompt_fields(prompt, available_columns, supplied)
+            validate_prompt_fields(
+                prompt, available_columns, _single_fields(available_columns)
+            )
             render = partial(render_single_requests, prompt=prompt, **kwargs)
         renderers.append((ids, render))
 

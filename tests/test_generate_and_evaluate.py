@@ -880,7 +880,7 @@ def test_assemble_comparisons_aligns_outputs_without_inheriting_old_labels():
     assert "reference_pref" not in pairs
 
 
-@pytest.mark.parametrize("runner", ["pairwise", "meta_eval", "single_answer"])
+@pytest.mark.parametrize("runner", ["pairwise", "judge_pairs", "single_answer"])
 def test_conversation_workflows_share_score_prompts_and_replay(
     tmp_path, monkeypatch, runner
 ):
@@ -927,18 +927,19 @@ def test_conversation_workflows_share_score_prompts_and_replay(
         }
     ]
     protocol = {
-        "runner": runner,
+        "runner": "pairwise" if runner == "judge_pairs" else runner,
+        "evaluate": "judge" if runner == "judge_pairs" else "model",
         "baseline": {"strategy": "none"},
         "judge": judge,
         "scoring": {"metrics": metrics},
     }
-    if runner != "meta_eval":
+    if runner != "judge_pairs":
         protocol["generation"] = {"mode": "multi_turn_chat"}
     if runner == "pairwise":
         protocol["baseline"] = {"strategy": "recorded_opponents"}
     if runner != "single_answer":
         judge["turns"] = [1, 2]
-    if runner == "meta_eval":
+    if runner == "judge_pairs":
         metrics.append(
             {
                 "metric": "meta_eval_agreement",
@@ -953,10 +954,10 @@ def test_conversation_workflows_share_score_prompts_and_replay(
     cfg = RunConfig(
         **(
             {"evaluation_name": "custom-preferences", "protocol": protocol}
-            if runner == "meta_eval"
+            if runner == "judge_pairs"
             else {"task": task.task, "resolved_task": task}
         ),
-        model={"name": "Dummy/generated"} if runner != "meta_eval" else {},
+        model={"name": "Dummy/generated"} if runner != "judge_pairs" else {},
         judge={
             "model": f"Dummy/{response}",
             "swap_mode": "fixed" if runner == "single_answer" else "both",
@@ -967,11 +968,6 @@ def test_conversation_workflows_share_score_prompts_and_replay(
             "no_log_file": True,
             "use_tqdm": False,
         },
-        **(
-            {"meta_eval": {"top_models": 2, "battles_per_model": 2}}
-            if runner == "meta_eval"
-            else {}
-        ),
     )
     run_benchmark(cfg, data=data)
     path = next((tmp_path / "first").rglob("*annotations.*"))
@@ -980,7 +976,7 @@ def test_conversation_workflows_share_score_prompts_and_replay(
     assert annotations.judge_input.str.contains("First question").all()
     assert annotations.judge_input.str.contains("Follow-up").any()
     assert len(annotations) == (2 if runner == "single_answer" else 8)
-    if runner == "meta_eval":
+    if runner == "judge_pairs":
         result = json.loads(
             next((tmp_path / "first").rglob("results.json")).read_text()
         )
@@ -1001,7 +997,7 @@ def test_conversation_workflows_share_score_prompts_and_replay(
     cfg = load_config(next((tmp_path / "first").rglob("config.yaml")))
     cfg.run.result_folder = str(tmp_path / "replay")
     run_benchmark(cfg, data=data)
-    if runner == "meta_eval":
+    if runner == "judge_pairs":
         replay = json.loads(
             next((tmp_path / "replay").rglob("results.json")).read_text()
         )

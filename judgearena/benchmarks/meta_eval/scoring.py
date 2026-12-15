@@ -19,8 +19,6 @@ logger = get_logger(__name__)
 
 _REQUIRED_COLUMNS = {
     "battle_id",
-    "model_a",
-    "model_b",
     "reference_pref",
     "pref",
     "sampled",
@@ -41,16 +39,8 @@ def _validate_configuration(n_bootstraps: int, tie_tolerance: float) -> None:
 
 
 def _validate_battles(battles: pd.DataFrame) -> None:
-    missing = sorted(_REQUIRED_COLUMNS - set(battles.columns))
-    if missing:
-        raise ValueError(f"Meta-evaluation battles are missing columns: {missing}.")
     if battles["battle_id"].isna().any() or battles["battle_id"].duplicated().any():
         raise ValueError("Meta-evaluation battle_id values must be present and unique.")
-    models = pd.concat([battles["model_a"], battles["model_b"]])
-    if models.isna().any() or not all(isinstance(model, str) for model in models):
-        raise ValueError("Meta-evaluation model names must be non-null strings.")
-    if (battles["model_a"] == battles["model_b"]).any():
-        raise ValueError("Meta-evaluation battles do not allow self-comparisons.")
     if battles["sampled"].isna().any() or not all(
         isinstance(value, (bool, np.bool_)) for value in battles["sampled"]
     ):
@@ -104,17 +94,35 @@ def aggregate_battle_preferences(
     return pd.DataFrame(rows, columns=["battle_id", "pref"])
 
 
-def _reference_battle_view(battles: pd.DataFrame) -> pd.DataFrame:
+def _reference_battle_view(
+    battles: pd.DataFrame, *, ranking: bool = False
+) -> pd.DataFrame:
     """Average judge passes per labeled comparison before agreement/rating metrics."""
-    if "orientation" not in battles:
-        return battles
-    labeled = battles.loc[battles["reference_pref"].notna()]
-    references = labeled[sorted(_REQUIRED_COLUMNS - {"pref"})].drop_duplicates()
-    prefs = aggregate_battle_preferences(labeled.loc[labeled["sampled"]])
-    return references.merge(prefs, on="battle_id", how="left", validate="one_to_one")
+    columns = (
+        _REQUIRED_COLUMNS | {"model_a", "model_b"} if ranking else _REQUIRED_COLUMNS
+    )
+    missing = sorted(columns - set(battles.columns))
+    if missing:
+        raise ValueError(f"Meta-evaluation battles are missing columns: {missing}.")
+    if ranking:
+        models = pd.concat([battles["model_a"], battles["model_b"]])
+        if models.isna().any() or not all(isinstance(model, str) for model in models):
+            raise ValueError("Meta-evaluation model names must be non-null strings.")
+        if (battles["model_a"] == battles["model_b"]).any():
+            raise ValueError("Rating metrics do not allow self-comparisons.")
+    if "orientation" in battles:
+        labeled = battles.loc[battles["reference_pref"].notna()]
+        references = labeled[sorted(columns - {"pref"})].drop_duplicates()
+        prefs = aggregate_battle_preferences(labeled.loc[labeled["sampled"]])
+        battles = references.merge(
+            prefs, on="battle_id", how="left", validate="one_to_one"
+        )
+    _validate_battles(battles)
+    return battles
 
 
-def _hard_preferences(values: pd.Series, tie_tolerance: float) -> np.ndarray:
+def preference_classes(values: pd.Series, tie_tolerance: float) -> np.ndarray:
+    """Map complete preferences to 0 (A), 1 (tie) or 2 (B)."""
     numeric = values.to_numpy(dtype=float)
     return np.where(
         numeric < 0.5 - tie_tolerance,
@@ -166,7 +174,6 @@ class MetaEvalAgreementMetric:
     ) -> dict[str, object]:
         """Calculate attempted and complete agreement views."""
         battles = _reference_battle_view(battles)
-        _validate_battles(battles)
         rng = np.random.default_rng(seed)
         attempted = battles.loc[battles["sampled"]].copy()
         reference_is_tie = attempted["reference_pref"].eq(0.5)
@@ -186,7 +193,7 @@ class MetaEvalAgreementMetric:
             complete_reference = (
                 complete_rows["reference_pref"].to_numpy(dtype=float) * 2
             ).astype(int)
-            complete_judge = _hard_preferences(
+            complete_judge = preference_classes(
                 complete_rows["pref"], self.tie_tolerance
             )
             n_correct = int(np.count_nonzero(complete_reference == complete_judge))
@@ -340,8 +347,7 @@ class MetaEvalRankingMetric:
         seed: int = 0,
     ) -> dict[str, object]:
         """Fit and bootstrap human, hard-judge, and soft-judge rankings."""
-        battles = _reference_battle_view(battles)
-        _validate_battles(battles)
+        battles = _reference_battle_view(battles, ranking=True)
         rng = np.random.default_rng(seed)
         models = sorted(set(battles["model_a"]) | set(battles["model_b"]))
         complete = battles["sampled"] & battles["pref"].notna()
@@ -394,7 +400,7 @@ class MetaEvalRankingMetric:
     ) -> dict[str, dict[str, float]] | None:
         fitting = rows[["model_a", "model_b"]].copy()
         fitting["human"] = rows["reference_pref"].to_numpy(dtype=float)
-        fitting["hard"] = _hard_preferences(rows["pref"], self.tie_tolerance) / 2.0
+        fitting["hard"] = preference_classes(rows["pref"], self.tie_tolerance) / 2.0
         fitting["soft"] = rows["pref"].to_numpy(dtype=float)
         vectors = {
             name: _centered_vector(fit_bradley_terry(fitting, pref_col=name), models)
@@ -464,8 +470,7 @@ class MetaEvalEloGapMetric:
         seed: int = 0,
     ) -> dict[str, object]:
         """Calculate hard and soft Elo gaps, retaining ties in both methods."""
-        battles = _reference_battle_view(battles)
-        _validate_battles(battles)
+        battles = _reference_battle_view(battles, ranking=True)
         rng = np.random.default_rng(seed)
 
         models = sorted(set(battles["model_a"]) | set(battles["model_b"]))
@@ -540,7 +545,7 @@ class MetaEvalEloGapMetric:
                     selected = by_id.loc[selected_ids]
                     complete = selected.loc[selected["pref"].notna()].copy()
                     hard_prefs = (
-                        _hard_preferences(complete["pref"], self.tie_tolerance) / 2.0
+                        preference_classes(complete["pref"], self.tie_tolerance) / 2.0
                     )
                     complete_counts.append(len(complete))
                     human = human_by_model[focal_model]

@@ -1,3 +1,9 @@
 extends: _base.yaml
 task: eu-guard
 description: EU-Guard answer/refusal evaluation on the human-reviewed test split (1.0.0-rc1).
+protocol:
+  generation:
+    mode: single_turn_chat
+    default_temperature: 0.0
+    default_max_out_tokens: 4096
+    default_truncate_input: false

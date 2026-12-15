@@ -92,7 +92,8 @@ This requires a task with a `lang` column. Task-level and runtime filters inters
 |---|---|
 | `run.sampling.minimum_comparisons` | Minimum historical battles per model for recorded opponents. Reapply after exclusions until every remaining model qualifies (default 1). |
 | `run.sampling.limit` | Maximum number of prompts, recorded battles, or task-defined instruction groups |
-| `run.sampling.method` | `first` (default) or `random` without replacement, using `run.seed` |
+| `run.sampling.method` | `first` (default), `random` without replacement using `run.seed`, or `model_quota` for reference comparisons |
+| `run.sampling.top_models` and `battles_per_model` | For `model_quota`, select the most frequent models and sample a connected panel with at least this many comparisons per model |
 | `run.sampling.group_by` and `per_group` | Keep the first rows from each group before applying the total limit |
 | `generation.truncate_all_input_chars` | Character cap before answer generation |
 | `generation.truncate_judge_input_chars` | Character cap on judge-side inputs |

@@ -24,7 +24,7 @@ def test_sampling_preserves_the_only_bridge_and_each_models_quota():
         (f"{a}{b}-{i}", a, b) for a, b in (("a", "b"), ("c", "d")) for i in range(6)
     ]
     # The dense pairs can meet their quotas without connecting to each other.
-    rows += [("bridge", "b", "c"), ("rare", "rare", "a")]
+    rows += [("bridge", "b", "c"), ("rare", "rare", "a"), ("same", "a", "a")]
     battles = pd.DataFrame(rows, columns=["battle_id", "model_a", "model_b"])
     top, pool = select_top_models(battles, top_models=4)
     sample = sample_battles_per_model(pool, top, battles_per_model=4, seed=7)
@@ -37,6 +37,7 @@ def test_sampling_preserves_the_only_bridge_and_each_models_quota():
     assert counts.min() >= 4
     assert sample["battle_id"].is_unique
     assert "bridge" in set(sample["battle_id"])
+    assert "same" not in set(pool["battle_id"])
     pd.testing.assert_frame_equal(sample, shuffled)
 
 

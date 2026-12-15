@@ -4,10 +4,6 @@ from __future__ import annotations
 
 import pandas as pd
 
-from judgearena.benchmarks.pairwise.comparisons import (
-    prepare_reference_comparisons as prepare_reference_comparisons,
-)
-
 
 def reference_scoring_battles(
     pool: pd.DataFrame, outcomes: pd.DataFrame

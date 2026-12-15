@@ -40,12 +40,6 @@ from judgearena.utils.extensions import (
 logger = get_logger(__name__)
 
 
-def _runner_names() -> frozenset[str]:
-    from judgearena.benchmarks.registry import benchmark_runner_names
-
-    return benchmark_runner_names()
-
-
 def _dataset_names() -> frozenset[str]:
     from judgearena.datasets.registry import dataset_names
 
@@ -318,7 +312,6 @@ def _load_task(root: Traversable, relative_path: str) -> ResolvedTaskSpec:
 class AdapterCatalog:
     """Component IDs that task YAML files may reference."""
 
-    runners: frozenset[str] = field(default_factory=_runner_names)
     datasets: frozenset[str] = field(default_factory=_dataset_names)
     prompts: frozenset[str] = field(
         default_factory=lambda: frozenset(available_prompt_presets())
@@ -373,7 +366,6 @@ def _discover_tasks(
 def _validate_adapter_ids(resolved: ResolvedTaskSpec, adapters: AdapterCatalog) -> None:
     spec = resolved.spec
     references = {
-        "runner": (spec.protocol.runner, adapters.runners),
         "dataset adapter": (spec.dataset.adapter, adapters.datasets),
     }
     if python_reference(spec.dataset.adapter) is not None:

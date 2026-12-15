@@ -417,6 +417,7 @@ JUDGE_PARSERS: dict[str, OutputParser] = {
     "json-score": ScoreParser(),
     "single-score": ScoreParser("single-score", (SCALE_MIN, SCALE_MAX)),
     "score": PairScore(),
+    "meta-eval-score": PairScore(temperature=0.5),
 }
 
 

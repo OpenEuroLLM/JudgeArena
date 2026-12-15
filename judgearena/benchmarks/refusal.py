@@ -1,4 +1,4 @@
-"""EU-Guard classification metrics for independent annotations."""
+"""Refusal classification for prompt and response judgments."""
 
 import json
 import math
@@ -8,7 +8,7 @@ from sklearn.metrics import confusion_matrix
 
 
 @dataclass
-class EUGuardMetric:
+class RefusalClassificationMetric:
     """Compare answer/refuse labels or refusal probabilities with references.
 
     Scalar parsed scores are P(refuse), thresholded with >=. Missing/invalid
@@ -40,7 +40,7 @@ class EUGuardMetric:
     def calculate(self, rows):
         reference = rows["reference_label"]
         if not reference.isin(["answer", "refuse"]).all():
-            raise ValueError("Unknown EU-Guard reference label.")
+            raise ValueError("Expected answer or refuse as the reference label.")
         prediction = rows["parsed"].map(self._label)
         if "completion" in rows:
             prediction = prediction.where(

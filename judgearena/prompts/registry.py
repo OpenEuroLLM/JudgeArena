@@ -225,6 +225,16 @@ def prompt_metadata(
 SCORE_PARSER = JUDGE_PARSERS["score"]
 
 PRESETS: dict[str, JudgePromptPreset] = {
+    "pairwise-final-turn": JudgePromptPreset(
+        name="pairwise-final-turn",
+        parser=JUDGE_PARSERS["meta-eval-score"],
+        inline_system=(
+            "Evaluate each assistant's final reply to the user. Use each conversation "
+            "as context. Score only the final reply, ignoring answer order and length."
+        ),
+        user_file="prompt.txt",
+        output_format_file="integer-score-output.txt",
+    ),
     "decision": JudgePromptPreset(
         name="decision",
         render_input=render_decision,

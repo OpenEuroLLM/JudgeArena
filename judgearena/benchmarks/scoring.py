@@ -21,6 +21,7 @@ from judgearena.benchmarks.pairwise.scoring.metrics import (
     LengthControlledWinrateMetric,
     PairwiseWinRateMetric,
 )
+from judgearena.benchmarks.refusal import RefusalClassificationMetric
 from judgearena.log import get_logger
 from judgearena.utils.extensions import (
     load_python_object,
@@ -100,6 +101,7 @@ class MeanScoreMetric:
 
 _METRIC_TYPES: dict[str, type[_Metric]] = {
     "mean_score": MeanScoreMetric,
+    "refusal_classification": RefusalClassificationMetric,
     "pairwise_win_rate": PairwiseWinRateMetric,
     "length_controlled_winrate": LengthControlledWinrateMetric,
     "bradley_terry": BradleyTerryMetric,

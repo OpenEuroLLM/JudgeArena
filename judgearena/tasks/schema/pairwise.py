@@ -113,9 +113,10 @@ class PairwiseProtocol(StrictFrozenModel):
     """Task-owned generation, baseline, judging, and scoring behavior."""
 
     runner: Literal["pairwise"]
+    evaluate: Literal["model", "judge"] = "model"
     limit_by: str | None = Field(default=None, min_length=1)
     """Count complete groups in this column when applying the run sampling limit."""
-    generation: SingleTurnGeneration | MultiTurnGeneration
+    generation: SingleTurnGeneration | MultiTurnGeneration | None = None
     baseline: BaselineSpec | None = None
     judge: PairwiseJudgeSpec
     scoring: ScoringSpec
@@ -131,8 +132,9 @@ class SingleAnswerProtocol(StrictFrozenModel):
     """Annotate each answer independently; metrics consume the parsed evidence."""
 
     runner: Literal["single_answer"]
+    evaluate: Literal["model", "judge"] = "model"
     limit_by: str | None = Field(default=None, min_length=1)
-    generation: SingleTurnGeneration | MultiTurnGeneration
+    generation: SingleTurnGeneration | MultiTurnGeneration | None = None
     baseline: NoBaseline = NoBaseline(strategy="none")
     judge: JudgeSpec | CheckerSpec
     scoring: ScoringSpec = ScoringSpec()
