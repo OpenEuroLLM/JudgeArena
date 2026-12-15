@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from judgearena.artifacts import to_jsonable
 from judgearena.benchmarks.elo.rating import fit_frozen_rating
 
 fit_fixture_battles = partial(
@@ -40,6 +41,12 @@ def test_frozen_fit_orientation_soft_targets_and_group_bootstrap():
     assert fit_fixture_battles(battles, "new", references, pref_col="pref_hard")[
         "rating"
     ] == -float("inf")
+
+    assert to_jsonable([hard["rating"], -hard["rating"], point["ci_low"]]) == [
+        "inf",
+        "-inf",
+        None,
+    ]
 
     varied = battles.iloc[:2].copy()
     varied["model_a"] = "new"
@@ -136,6 +143,10 @@ def test_ordinary_frozen_scoring_reuses_candidate_fit_and_keeps_references_fixed
     joint = BradleyTerryMetric(fit_mode="joint", baseline_model="new", n_bootstraps=0)
     assert joint.calculate(separated)["ratings"]["new"] == pytest.approx(1000)
     pd.testing.assert_frame_equal(separated, original)
+    collision = separated.copy()
+    collision.loc[reference_rows, "model_a"] = "new"
+    with pytest.raises(ValueError, match="reference model"):
+        BradleyTerryMetric(fit_mode="joint").calculate(collision)
     island = references.assign(model_a="c", model_b="d")
     unlabeled_bridge = references.iloc[:1].assign(model_b="c", pref=np.nan)
     with pytest.raises(ValueError, match="disconnected"):
