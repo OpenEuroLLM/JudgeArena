@@ -1,0 +1,27 @@
+schema_version: 1
+task_version: 1
+task: m-rewardbench
+description: Measure judge agreement on matched multilingual RewardBench preferences.
+tags: [meta-eval, multilingual, judge]
+
+dataset:
+  adapter: m_rewardbench
+  sources:
+    preferences:
+      type: huggingface_dataset
+      repo_id: CohereLabsCommunity/multilingual-reward-bench
+      revision: "04120fd1f0ef4faed0d6fd4fb632a14476fb0498"
+      allow_patterns: ["???_????/test-*.parquet", eng_Latn/filtered.json]
+
+protocol:
+  runner: pairwise
+  evaluate: judge
+  limit_by: question_id
+  judge:
+    default_prompt_preset: meta-eval-pair-score
+    default_swap_mode: both
+  scoring:
+    metrics:
+      - metric: meta_eval_agreement
+        parameters: {n_bootstraps: 0, tie_tolerance: 0.01}
+        breakdown_by: [lang]
