@@ -7,9 +7,10 @@ protocol:
   runner: single_answer
   judge:
     prompt:
-      preset: wildbench-score
+      file: prompts/score.yaml
     default_temperature: 0.0
-    default_max_out_tokens: 4096
+    default_max_out_tokens: 1024
+    default_response_format: json_object
   scoring:
     metrics:
       - metric: wildbench_score

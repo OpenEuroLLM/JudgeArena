@@ -137,7 +137,10 @@ def judge_pairwise_batches(
     for index, _, _ in batches:
         validate_comparisons(comparisons.loc[index])
     reverse_order = pd.Series(False, index=comparisons.index)
-    if swap_mode == "random":
+    if swap_mode == "provided":
+        _require_columns(comparisons, {"candidate_slot"}, "Provided ordering")
+        reverse_order = comparisons["candidate_slot"].map({"a": False, "b": True})
+    elif swap_mode == "random":
         # Preserve the historical seed and mask: False puts the baseline first.
         instructions = comparisons.get(
             "instruction",

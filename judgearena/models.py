@@ -108,12 +108,18 @@ def build_default_judge_model_kwargs(
     engine_kwargs: dict[str, object],
     *,
     judge_engine_kwargs_override: dict[str, object] | None = None,
+    default_response_format: str | None = None,
 ) -> dict[str, object]:
     """Copy judge engine kwargs and add supported built-in defaults."""
     provider, model_name = _split_model_spec(judge_model)
     judge_model_kwargs = dict(engine_kwargs) if provider == "VLLM" else {}
     if judge_engine_kwargs_override:
         judge_model_kwargs.update(judge_engine_kwargs_override)
+    if default_response_format and provider in {"ChatOpenAI", "OpenRouter"}:
+        options = dict(judge_model_kwargs.get("model_kwargs") or {})
+        if "response_format" not in judge_model_kwargs:
+            options.setdefault("response_format", {"type": default_response_format})
+            judge_model_kwargs["model_kwargs"] = options
     if provider == "VLLM":
         if "thinking_token_budget" not in judge_model_kwargs and is_thinking_model(
             model_name

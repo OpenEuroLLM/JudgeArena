@@ -6,7 +6,7 @@ import pytest
 from datasets import Dataset
 
 from judgearena.benchmarks.scoring import build_metric
-from judgearena.config import RunConfig
+from judgearena.config import RunConfig, load_config
 from judgearena.prompts.registry import resolve_judge_prompt
 
 
@@ -19,6 +19,7 @@ from judgearena.prompts.registry import resolve_judge_prompt
         ('{"choice": "B+"}', 0.75),
         ('{"choice": "B++"}', 1.0),
         ('Analysis\n```json\n{"choice": "B+",}\n```', 0.75),
+        ('{"choice": "A+"} then {"choice": "B+"}', 0.25),
         ('{"choice": "A"}', None),
         ('{"analysis": "A++"}', None),
     ],
@@ -130,7 +131,7 @@ def test_wildbench_composes_saved_or_generated_answers_with_metrics(
         },
         judge={
             "model": 'Dummy/{"choice": "A+"}',
-            "swap_mode": "fixed" if generate else "both",
+            **({} if generate else {"swap_mode": "both"}),
         },
         run={
             "result_folder": str(tmp_path / "results"),
@@ -158,7 +159,7 @@ def test_wildbench_composes_saved_or_generated_answers_with_metrics(
         lambda *a, **kw: pytest.fail("Model discovery must work offline"),
     )
     prefs = run_benchmark(cfg)
-    assert prefs.tolist() == ([0.25] if generate else [0.25, 0.75])
+    assert prefs.tolist() == ([0.75] if generate else [0.25, 0.75])
     annotations = pd.read_csv(next((tmp_path / "results").rglob("*-annotations.csv")))
     for prompt in annotations.judge_input:
         assert "Remember {42}" in prompt and "Understood" in prompt
@@ -170,17 +171,16 @@ def test_wildbench_composes_saved_or_generated_answers_with_metrics(
     report = json.loads(
         next((tmp_path / "results").rglob("results-*.json")).read_text()
     )
-    assert (
-        "<|begin_of_response_A|>\n\n42\n\n<|end_of_response_A|>"
-        in annotations.judge_input.iloc[0]
-    )
-    assert (
-        "<|begin_of_response_B|>\n\n43\n\n<|end_of_response_B|>"
-        in annotations.judge_input.iloc[0]
-    )
+    # The first seed-42 draw puts the candidate second in the default order.
+    expected = ("43", "42") if generate else ("42", "43")
+    for slot, answer in zip("AB", expected, strict=True):
+        assert (
+            f"<|begin_of_response_{slot}|>\n\n{answer}\n\n<|end_of_response_{slot}|>"
+            in annotations.judge_input.iloc[0]
+        )
     if generate:
         result = report["metrics"]["pairwise_win_rate"]
-        assert result["winrate"] == 1.0
+        assert result["winrate"] == 0.0
     else:
         assert report["metrics"]["wildbench_reward"]["reward"] == 0
 
@@ -211,14 +211,21 @@ def test_reward_mix_weights_references_equally_and_keeps_missing_results():
     frame.loc[frame.baseline == "a", "pref"] = None
     for missing in (frame, frame[frame.baseline != "a"]):
         result = metric.calculate(missing, references=["a", "b", "c"])
-        assert result["reward"] is None
+        assert result["reward"] == pytest.approx(-100 / 3)
         assert result["references"]["a"]["reward"] is None
         assert result["references"]["b"]["reward"] == -100
 
 
-@pytest.mark.parametrize("generation_mode", ["provided_messages", "multi_turn_chat"])
+@pytest.mark.parametrize(
+    ("generation_mode", "both"),
+    [
+        ("provided_messages", False),
+        ("provided_messages", True),
+        ("multi_turn_chat", True),
+    ],
+)
 def test_reward_mix_generates_candidate_once_before_expanding_references(
-    monkeypatch, tmp_path, generation_mode
+    monkeypatch, tmp_path, generation_mode, both
 ):
     from judgearena.benchmarks.runner import run_benchmark
     from judgearena.datasets.data import CompletionData
@@ -247,6 +254,7 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
                 "history": ["", ""],
                 "checklist": ["- Relevant", "- Clear"],
                 "category": ["Reasoning", "Coding"],
+                "candidate_slot": ["b", "a"],
             }
         ),
         pd.DataFrame(
@@ -266,6 +274,7 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
         ),
     )
     monkeypatch.setattr(WildBenchAdapter, "load_data", lambda self: data)
+    passes = 2 if both else 1
     first = None
     for run, cache in (
         ("uncached", None),
@@ -276,7 +285,10 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
             task=task.task,
             resolved_task=task,
             model={"name": "Dummy/generated"},
-            judge={"model": 'Dummy/{"choice": "A+"}', "swap_mode": "both"},
+            judge={
+                "model": 'Dummy/{"choice": "A+"}',
+                **({"swap_mode": "both"} if both else {}),
+            },
             run={
                 "store_root": cache,
                 "result_folder": str(tmp_path / run),
@@ -284,13 +296,16 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
                 "no_log_file": True,
             },
         )
+        if run == "replay":
+            cfg = load_config(next((tmp_path / "live").rglob("config.yaml")))
+            cfg.run.result_folder = str(tmp_path / run)
         run_benchmark(cfg)
         annotations = pd.read_csv(next((tmp_path / run).rglob("*-annotations.csv")))
-        assert len(annotations) == 12
+        assert len(annotations) == 6 * passes
         assert annotations.instruction_index.nunique() == 6
         assert annotations.groupby("source_instruction_index").size().to_dict() == {
-            "q1": 6,
-            "q2": 6,
+            "q1": 3 * passes,
+            "q2": 3 * passes,
         }
         assert annotations.completion_a.eq("generated").all()
         assert set(annotations.model_b) == set(references)
@@ -298,14 +313,12 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
             row.completion_b == f"{row.model_b}: {row.source_instruction_index}"
             for row in annotations.itertuples()
         )
-        assert (
-            annotations.loc[annotations.orientation == "direct", "pref"].eq(0.25).all()
+        expected = (
+            annotations.orientation.map({"direct": 0.25, "reversed": 0.75})
+            if both
+            else annotations.source_instruction_index.map({"q1": 0.75, "q2": 0.25})
         )
-        assert (
-            annotations.loc[annotations.orientation == "reversed", "pref"]
-            .eq(0.75)
-            .all()
-        )
+        assert annotations.pref.eq(expected).all()
         metadata = json.loads(
             next((tmp_path / run).rglob("run-metadata.v1.json")).read_text()
         )
@@ -314,14 +327,15 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
             pd.testing.assert_frame_equal(first, annotations)
         else:
             assert metadata["usage"]["by_stage"]["generation"]["requests"] == 2
-            assert metadata["usage"]["by_stage"]["judging"]["requests"] == 12
+            assert metadata["usage"]["by_stage"]["judging"]["requests"] == 6 * passes
             first = annotations
         report = json.loads(next((tmp_path / run).rglob("results-*.json")).read_text())
         result = report["metrics"]["wildbench_reward_mix"]
         assert result["reward"] == 0
         assert len(result["references"]) == 3
         assert all(
-            value["num_judgments"] == 4 for value in result["references"].values()
+            value["num_judgments"] == 2 * passes
+            for value in result["references"].values()
         )
         assert {group["group"] for group in result["groups"]["category"]} == {
             "Reasoning",
@@ -398,3 +412,38 @@ def test_independent_saved_answer_preserves_both_primary_tags(monkeypatch, tmp_p
     assert annotations[["primary_tag", "output_primary_tag", "score"]].to_dict(
         "records"
     ) == [{"primary_tag": "Greeting", "output_primary_tag": "Answer tag", "score": 8.0}]
+
+
+def test_wildbench_batch_inputs_and_task_weights():
+    from judgearena.prompts.registry import render_inputs
+
+    long = "word " * 1000 + "omitted"
+    prompt = resolve_judge_prompt(preset="wildbench-reward")
+    fields = dict(
+        history=long,
+        instruction=long,
+        completion_a_text=long,
+        completion_b_text="",
+        checklist="- Keep this",
+    )
+    text = render_inputs(prompt, [fields])[0].to_messages()[-1].content
+    assert text.count("word... (truncated)") == 3
+    assert "omitted" not in text and "[This model response is empty.]" in text
+
+    frame = pd.DataFrame(
+        dict(
+            primary_tag=["Math", "Reasoning", "Editing", "Planning"],
+            secondary_tags=[["Data Analysis", "Planning"], ["Math"], [], []],
+            completion_model=["a", "b", long, ""],
+            pref=[0, 0.5, 1, 1],
+            score=[10, 5, 1, 4],
+        )
+    )
+    reward = build_metric("wildbench_reward").calculate(frame)
+    assert reward["reward"] == 25
+    assert reward["task_macro_reward"] == pytest.approx(50 * (1 + 1.25) / 4.75)
+    score = build_metric("wildbench_score").calculate(
+        frame.rename(columns={"completion_model": "completion"})
+    )
+    assert score["score"] == 0
+    assert score["task_macro_score"] == pytest.approx(reward["task_macro_reward"])

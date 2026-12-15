@@ -1,6 +1,7 @@
 """WildBench conversations and saved model answers for shared judging."""
 
 import json
+import random
 
 import pandas as pd
 from datasets import get_dataset_config_names, load_dataset
@@ -60,6 +61,8 @@ class WildBenchAdapter(DatasetAdapter):
                 "WildBench does not use dataset.fields; use a custom adapter for a different source schema."
             )
         records = self._load_examples()
+        # Draw once per original example so filtering and reference expansion keep its order.
+        rng = random.Random(42)
         rows = []
         for record in records:
             messages = [
@@ -75,6 +78,7 @@ class WildBenchAdapter(DatasetAdapter):
             rows.append(
                 {
                     **record,
+                    "candidate_slot": "a" if rng.random() < 0.5 else "b",
                     "instruction_index": record["session_id"],
                     "instruction": messages[-1]["content"],
                     "messages": messages,

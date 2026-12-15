@@ -38,6 +38,8 @@ uv run judgearena \
 
 A provider-prefixed baseline such as `VLLM/Qwen/Qwen2.5-0.5B-Instruct` can generate reference answers when the task supports a runtime baseline. Tasks with fixed multiple-reference or category-based baselines use their declared policy.
 
+WildBench follows the [upstream batch leaderboard](https://github.com/allenai/WildBench/tree/d6b8dcaf377d173d031980f97c16e1a82618c03d). WB-Score reports `(raw_mean - 5) × 20`, ten times the previous display scale. Pairwise tasks reuse each example’s seed-42 answer order across references. Only the judge sees the 1,000-word limit per field. Empty or truncated responses count toward the overall reward denominator but receive no credit. The weighted task averages use both primary and secondary tags.
+
 ## Multilingual evaluation
 
 Select languages through metadata filters:

@@ -9,10 +9,11 @@ protocol:
     strategy: runtime_required
   judge:
     prompt:
-      preset: wildbench-reward
-    default_swap_mode: random
+      file: prompts/reward.yaml
+    default_swap_mode: provided
     default_temperature: 0.0
-    default_max_out_tokens: 4096
+    default_max_out_tokens: 1024
+    default_response_format: json_object
   scoring:
     metrics:
       - metric: wildbench_reward

@@ -6,7 +6,6 @@ import argparse
 import os
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -38,6 +37,7 @@ from judgearena.tasks.schema import (
     ProtocolSpec,
     ResolvedTaskSpec,
     SingleAnswerProtocol,
+    SwapMode,
     TaskDefaultBaseline,
     TaskProvenance,
     TaskSpec,
@@ -311,11 +311,12 @@ class JudgeArgs(BaseModel):
     """JSON dict of engine kwargs applied to the judge model only (overrides
     ``model.engine_kwargs`` for the judge)."""
 
-    swap_mode: Literal["fixed", "both", "random"] = "fixed"
+    swap_mode: SwapMode = "fixed"
     """Position-bias handling. ``fixed``: a single A-B judge pass. ``both``:
     judge each battle in both orders (A-B and B-A) and combine. ``random``:
     a single pass with the pair order flipped deterministically per
-    instruction (AlpacaEval's scheme)."""
+    instruction (AlpacaEval's scheme). ``provided`` uses the dataset's
+    ``candidate_slot`` column (``a`` or ``b``)."""
 
     top_logprobs: int | None = None
     """Request the judge's top-N token logprobs (used by logprob-weighted
@@ -723,9 +724,9 @@ class RunConfig(BaseSettings):
                     "model.name and model.baseline are not supported for "
                     "meta-evaluation tasks."
                 )
-            if self.judge.swap_mode == "random":
+            if self.judge.swap_mode in ("random", "provided"):
                 raise ValueError(
-                    "judge.swap_mode='random' is not supported for "
+                    f"judge.swap_mode={self.judge.swap_mode!r} is not supported for "
                     "meta-evaluation tasks."
                 )
         else:
@@ -764,6 +765,7 @@ class RunConfig(BaseSettings):
             self.judge.model,
             self.model.engine_kwargs,
             judge_engine_kwargs_override=self.judge.engine_kwargs,
+            default_response_format=self.resolved_task.spec.protocol.judge.default_response_format,
         )
 
     def judge_model_kwargs(self) -> dict[str, object]:
