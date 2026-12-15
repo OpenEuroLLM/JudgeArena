@@ -105,10 +105,6 @@ def run_leaderboard_command(argv: list[str]) -> None:
             overrides, config_path=args.config, allowed_sections={"model", "stage"}
         )
         stage = declaration.get("stage", "evaluate")
-        if args.collection is not None and stage == "generate":
-            raise ValueError(
-                "--collection requires scoring. Omit it for --stage generate."
-            )
         configure_logging()
         result = evaluate_release(
             args.leaderboard,
@@ -117,11 +113,10 @@ def run_leaderboard_command(argv: list[str]) -> None:
             answers=args.answers,
             stage=stage,
             store_root=args.store_root,
+            collection=args.collection,
         )
         print(
             result.to_string(index=False)
             if isinstance(result, pd.DataFrame)
             else result
         )
-        if args.collection is not None:
-            print(add_submission(args.leaderboard, args.output, args.collection))

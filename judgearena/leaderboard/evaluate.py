@@ -21,7 +21,11 @@ from judgearena.leaderboard.release import (
     load_manifest,
     release_inputs,
 )
-from judgearena.leaderboard.submissions import load_evaluation, result_rows
+from judgearena.leaderboard.submissions import (
+    add_submission,
+    load_evaluation,
+    result_rows,
+)
 from judgearena.log import get_logger
 
 if TYPE_CHECKING:
@@ -71,12 +75,15 @@ def evaluate_release(
     stage: RunStage = "evaluate",
     answers: str | Path | None = None,
     store_root: str | Path | None = None,
+    collection: str | Path | None = None,
 ) -> Path | pd.DataFrame:
     """Run a candidate against frozen inputs and return its metric rows.
 
     The generate stage returns the path to a generation manifest carrying the
     release identity so the answers can be evaluated later.
     """
+    if collection is not None and stage == "generate":
+        raise ValueError("--collection requires scoring. Omit it for --stage generate.")
     release = Path(release)
     manifest = load_manifest(release)
     if isinstance(model, CandidateModelArgs):
@@ -123,4 +130,7 @@ def evaluate_release(
         + "\n"
     )
     logger.info("Results written to %s", output.resolve())
+    if collection is not None:
+        entry = add_submission(release, output, collection)
+        logger.info("Submission added to %s", entry)
     return pd.DataFrame(result_rows(evaluation))

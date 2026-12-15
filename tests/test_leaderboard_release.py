@@ -267,6 +267,16 @@ def test_frozen_graph_replay_and_collection(tmp_path, arena, monkeypatch, group_
         candidate.name,
         "Dummy/other",
     }
+    with monkeypatch.context() as patch:
+        entries = [json.loads(path.read_text()) for path in collection.glob("*.json")]
+        for item, rating in zip(entries, ["inf", "-inf"], strict=True):
+            item["result"]["metrics"]["elo"]["rating"] = rating
+        patch.setattr("judgearena.leaderboard.submissions._entries", lambda *_: entries)
+        ranked = submission_table(
+            release, collection, overall=True, sort_by="rating", ascending=False
+        )
+        assert ranked.rating.iloc[0] == float("inf")
+        assert ranked.rating.dropna().iloc[-1] == float("-inf")
     cache = tmp_path / "relocated-cache"
     shutil.move(tmp_path / "cache", cache)
     replay = tmp_path / "fresh"
@@ -487,7 +497,9 @@ def test_baseline_cli_replay(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="--collection requires scoring"):
         cli(command + ["--stage", "generate"])
     assert not replay.exists()
+    replay.mkdir()  # The runner must choose a fresh directory.
     cli(command + ["--model.temperature", "0.8"])
+    replay = tmp_path / "replay-1"
     assert set(submission_table(release, entries).model) == {"candidate"}
     assert metrics(replay) == metrics(output)
     for flag, error in (
