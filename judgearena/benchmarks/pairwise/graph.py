@@ -150,6 +150,9 @@ def recorded_battles(data: CompletionData, *, minimum: int = 1) -> pd.DataFrame:
     for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
         valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))
     battles = battles.loc[valid]
+    # A removed battle may still link two sessions through a shared prompt.
+    if "split_group" not in battles:
+        battles = battles.assign(split_group=comparison_groups(battles))
     # Prune before sampling so every selected opponent belongs to the reference pool.
     if minimum > 1:
         while not (keep := has_support(battles, minimum)).all():
@@ -158,8 +161,6 @@ def recorded_battles(data: CompletionData, *, minimum: int = 1) -> pd.DataFrame:
             raise ValueError(
                 f"No recorded opponents meet minimum_comparisons={minimum}."
             )
-    if "split_group" not in battles:
-        return battles.assign(split_group=comparison_groups(battles))
     return battles
 
 
