@@ -7,3 +7,9 @@ judgearena --task helpsteer3 --judge.model "$JUDGE" --run.filters '{"domain":["m
 ```
 
 Use `--run.filters '{"lang":["french","german"]}'` to select languages. Code prompts are in English. Their programming language is stored separately.
+
+JudgeArena uses the preference validation split. It scores the final response and shows earlier turns as context.
+
+## References
+
+- Wang et al. (2025). [HelpSteer3-Preference](https://arxiv.org/abs/2505.11475) and [HelpSteer3](https://arxiv.org/abs/2503.04378).
