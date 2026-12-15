@@ -48,7 +48,7 @@ class MultiTurnGeneration(StrictFrozenModel):
         return self
 
 
-SwapMode = Literal["fixed", "both", "random"]
+SwapMode = Literal["fixed", "both", "random", "provided"]
 
 
 class JudgeSpec(StrictFrozenModel):
@@ -60,6 +60,7 @@ class JudgeSpec(StrictFrozenModel):
     prompt: JudgePromptSpec | None = None
     default_temperature: float | None = None
     default_max_out_tokens: int | None = Field(default=None, gt=0)
+    default_response_format: Literal["json_object"] | None = None
     default_top_logprobs: int | None = Field(default=None, gt=0)
     category_prompts: dict[str, str | JudgePromptSpec] = Field(default_factory=dict)
     """Per-category prompt presets overriding ``default_prompt_preset`` (e.g. the

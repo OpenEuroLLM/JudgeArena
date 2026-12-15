@@ -2,12 +2,35 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 from judgearena.prompts.parsing import (
     JudgeParser,
     ParsedPreference,
+    ParsedScore,
     ScoreParser,
-    _json_judge_field,
+    _numeric_score,
 )
+
+
+def _verdict(text: str, field: str) -> dict:
+    """Upstream accepts the first quoted verdict when JSON decoding fails."""
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(rf'"{field}"\s*:\s*"([^"]*)"', text)
+        return {field: match[1]} if match else {}
+    return value if isinstance(value, dict) else {}
+
+
+class WildBenchScore(ScoreParser):
+    def parse_result(
+        self, judge_completion: str, *, top_logprobs=None
+    ) -> ParsedScore | None:
+        details = _verdict(judge_completion, "score")
+        score = _numeric_score(details.get("score"), self.score_range)
+        return ParsedScore(score=score, details=details) if score is not None else None
 
 
 class WildBenchVerdict(JudgeParser):
@@ -19,7 +42,7 @@ class WildBenchVerdict(JudgeParser):
     def parse_result(
         self, judge_completion: str, *, top_logprobs: dict[str, float] | None = None
     ) -> ParsedPreference | None:
-        details = _json_judge_field(judge_completion, "choice")
+        details = _verdict(judge_completion, "choice")
         label = details.get("choice")
         if not isinstance(label, str) or label not in self._PREFERENCES:
             return None
@@ -27,4 +50,4 @@ class WildBenchVerdict(JudgeParser):
 
 
 REWARD = WildBenchVerdict()
-SCORE = ScoreParser("wildbench-score", (1, 10))
+SCORE = WildBenchScore("wildbench-score", (1, 10))

@@ -247,7 +247,7 @@ def test_independent_evaluation_reuses_answers_and_preserves_results(
     )
     assert scored.score.tolist() == [8, 8]
     report = json.loads(next(score_dir.rglob("results-*.json")).read_text())
-    assert report["metrics"]["wildbench_score"]["score"] == 6
+    assert report["metrics"]["wildbench_score"]["score"] == 60
 
 
 def test_independent_rejects_pairwise_settings():
@@ -352,7 +352,7 @@ def test_independent_pairs_validate_both_answers_before_judging():
 
 def test_wildbench_score_reports_missing_and_normalized_endpoints():
     metric = build_metric("wildbench_score")
-    for score, expected in [(1, -8), (5, 0), (10, 10)]:
+    for score, expected in [(1, -80), (5, 0), (10, 100)]:
         result = metric.calculate(pd.DataFrame({"score": [score, None]}))
         assert result["raw_mean"] == score
         assert result["score"] == expected
