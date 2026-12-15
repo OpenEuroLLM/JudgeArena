@@ -7,3 +7,9 @@ judgearena --task judgebench --judge.model "$JUDGE"
 ```
 
 By default the judge sees both orders. Each correct vote adds one, each incorrect vote subtracts one, and a tie or missing verdict contributes zero. A positive total earns credit. Accuracy is the fraction of selected pairs that earn credit. The [upstream scorer](https://github.com/ScalerLab/JudgeBench/blob/main/utils/metrics.py) reports the same quantity as a percentage. `num_unparsed` counts individual verdicts.
+
+JudgeArena uses its own correctness prompt. Compare scores across runs using the same prompt and answer order settings.
+
+## References
+
+- Tan et al. (2024). [JudgeBench: A Benchmark for Evaluating LLM-Based Judges](https://arxiv.org/abs/2410.12784).
