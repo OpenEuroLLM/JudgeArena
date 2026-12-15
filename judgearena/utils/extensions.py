@@ -119,12 +119,15 @@ def config_definitions(data):
 
 
 def component_references(data):
-    """Yield adapter and metric fields that can refer to Python implementations."""
+    """Yield component fields that can refer to Python implementations."""
     for definition in config_definitions(data):
         dataset = definition.get("dataset")
         if isinstance(dataset, dict) and "adapter" in dataset:
             yield dataset, "adapter"
         protocol = definition.get("protocol")
+        judge = protocol.get("judge") if isinstance(protocol, dict) else None
+        if isinstance(judge, dict) and "checker" in judge:
+            yield judge, "checker"
         scoring = protocol.get("scoring") if isinstance(protocol, dict) else None
         metrics = scoring.get("metrics") if isinstance(scoring, dict) else None
         if isinstance(metrics, (list, tuple)):

@@ -1,0 +1,25 @@
+schema_version: 1
+task: m-ifeval
+task_version: 1
+description: Instruction following in French, Spanish and Japanese, with English IFEval.
+tags: [multilingual, instruction-following]
+variants:
+  selector: lang
+  values: [en, es, fr, ja]
+  groups:
+    eu: [en, es, fr]
+dataset:
+  adapter: ./benchmark.py:Instructions
+protocol:
+  runner: single_answer
+  generation:
+    mode: single_turn_chat
+    default_temperature: 0
+    default_truncate_input: false
+  judge:
+    checker: ./benchmark.py:check
+  scoring:
+    metrics:
+      - metric: ./benchmark.py:Accuracy
+        name: instruction_following
+        breakdown_by: [lang]
