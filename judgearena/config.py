@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, ClassVar, Literal, overload
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
-    CliSettingsSource,
     CliSuppress,
     InitSettingsSource,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
 
+from judgearena.deprecations import migrate, parse_overrides
 from judgearena.log import get_logger
 from judgearena.models import build_default_judge_model_kwargs
 from judgearena.prompts.registry import prompt_option_files
@@ -29,20 +31,21 @@ from judgearena.prompts.spec import (
 from judgearena.tasks.registry import _canonical_sha256, get_packaged_task
 from judgearena.tasks.schema import (
     AllReferencesBaseline,
-    CategoryDefaultsBaseline,
     DatasetSpec,
-    EloProtocol,
-    EloScoringSpec,
     MetaEvalProtocol,
+    OfficialOutputsBaseline,
+    PairwiseJudgeSpec,
     ProtocolSpec,
     ResolvedTaskSpec,
     SingleAnswerProtocol,
     SwapMode,
-    TaskDefaultBaseline,
     TaskProvenance,
     TaskSpec,
 )
+from judgearena.tasks.schema.pairwise import JudgeSpec
 from judgearena.utils.extensions import resolve_component_paths
+
+RunStage = Literal["evaluate", "generate"]
 
 logger = get_logger(__name__)
 
@@ -107,8 +110,8 @@ def _merge_overrides(defaults: dict, overrides: dict, path: tuple = ()) -> dict:
     return merged
 
 
-class ModelArgs(BaseModel):
-    """The model(s) under evaluation and their generation/engine settings."""
+class CandidateModelArgs(BaseModel):
+    """Generation settings a submitted checkpoint can supply."""
 
     model_config = ConfigDict(protected_namespaces=(), use_attribute_docstrings=True)
 
@@ -116,11 +119,6 @@ class ModelArgs(BaseModel):
     """Model under evaluation, formatted as ``{backend}/{model path}`` (e.g.
     ``VLLM/Qwen/Qwen2.5-0.5B-Instruct``). For elo tasks this is the single
     model rated against arena opponents."""
-
-    baseline: str | None = None
-    """Opponent model for pairwise tasks (the "Model B" reference). Omit for
-    elo tasks; for pairwise tasks it defaults to the dataset-native baseline
-    when left unset."""
 
     max_out_tokens: int = 32768
     """Generation token budget for each evaluated-model answer (for vLLM, keep
@@ -154,6 +152,49 @@ class ModelArgs(BaseModel):
     engine_kwargs: dict = Field(default_factory=dict)
     """JSON dict of engine-specific kwargs forwarded to the backend, e.g. for
     vLLM ``{"tensor_parallel_size": 2, "gpu_memory_utilization": 0.9}``."""
+
+    def evaluated_generation_kwargs(self) -> dict[str, object]:
+        """Build the backend generation arguments recorded for the evaluated checkpoint."""
+        kwargs: dict[str, object] = dict(self.engine_kwargs)
+        if self.sampling_kwargs:
+            kwargs["sampling_kwargs"] = self.sampling_kwargs
+        kwargs.update(
+            _drop_none(
+                {
+                    "max_tokens": self.max_out_tokens,
+                    "max_model_len": self.max_model_len,
+                    "chat_template": self.chat_template,
+                    "temperature": self.temperature,
+                    "top_p": self.top_p,
+                    "top_k": self.top_k,
+                    "seed": self.seed,
+                }
+            )
+        )
+        return kwargs
+
+
+class ModelArgs(CandidateModelArgs):
+    """Candidate and optional baseline settings for an evaluation."""
+
+    baseline: str | list[str] | None = None
+    """Compare each selected prompt against these model IDs. Omit to use the task default."""
+
+    @field_validator("baseline")
+    @classmethod
+    def _validate_baseline(
+        cls, value: str | list[str] | None
+    ) -> str | list[str] | None:
+        """Return one model ID or a list of distinct baseline IDs."""
+        if value is not None:
+            opponents = [value] if isinstance(value, str) else value
+            if not opponents or any(not name.strip() for name in opponents):
+                raise ValueError("model.baseline requires non-empty model IDs.")
+            if len(opponents) == 1:
+                return opponents[0]
+            if len(set(opponents)) != len(opponents):
+                raise ValueError("model.baseline contains duplicate opponents.")
+        return value
 
     baseline_max_out_tokens: int | None = None
     """Generation token budget for the baseline/opponent model. Unset inherits
@@ -189,26 +230,6 @@ class ModelArgs(BaseModel):
     baseline_engine_kwargs: dict | None = None
     """JSON dict of engine-specific kwargs for the baseline/opponent model.
     Unset inherits ``model.engine_kwargs``."""
-
-    def evaluated_generation_kwargs(self) -> dict[str, object]:
-        """Kwargs for model A / the evaluated model."""
-        kwargs: dict[str, object] = dict(self.engine_kwargs)
-        if self.sampling_kwargs:
-            kwargs["sampling_kwargs"] = self.sampling_kwargs
-        kwargs.update(
-            _drop_none(
-                {
-                    "max_tokens": self.max_out_tokens,
-                    "max_model_len": self.max_model_len,
-                    "chat_template": self.chat_template,
-                    "temperature": self.temperature,
-                    "top_p": self.top_p,
-                    "top_k": self.top_k,
-                    "seed": self.seed,
-                }
-            )
-        )
-        return kwargs
 
     def baseline_generation_kwargs(self) -> dict[str, object]:
         """Kwargs for model B / the baseline model."""
@@ -276,7 +297,7 @@ class JudgeArgs(BaseModel):
         protected_namespaces=(), use_attribute_docstrings=True, extra="forbid"
     )
 
-    model: str
+    model: str | None = None
     """LLM used as the judge, in ``{backend}/{model path}`` format (e.g.
     ``OpenRouter/deepseek/deepseek-chat-v3.1``)."""
 
@@ -311,6 +332,9 @@ class JudgeArgs(BaseModel):
     """JSON dict of engine kwargs applied to the judge model only (overrides
     ``model.engine_kwargs`` for the judge)."""
 
+    inherit_model_settings: bool = True
+    """Allow shared engine settings and the model's chat template to apply to the judge."""
+
     swap_mode: SwapMode = "fixed"
     """Position-bias handling. ``fixed``: a single A-B judge pass. ``both``:
     judge each battle in both orders (A-B and B-A) and combine. ``random``:
@@ -332,19 +356,6 @@ class JudgeArgs(BaseModel):
     strip_thinking_before_judging: bool = False
     """Strip ``<think>`` reasoning blocks from the battle completions before
     showing them to the judge."""
-
-    @model_validator(mode="before")
-    @classmethod
-    def ignore_unused_legacy_fields(cls, values):
-        if not isinstance(values, dict):
-            return values
-        values = values.copy()
-        if values.get("provide_explanation") is False:
-            values.pop("provide_explanation")
-        for key in ("system_prompt_file", "user_prompt_file"):
-            if values.get(key) is None:
-                values.pop(key, None)
-        return values
 
     def model_kwargs(
         self,
@@ -379,12 +390,9 @@ class JudgeArgs(BaseModel):
 
 
 class GenerationArgs(BaseModel):
-    """How many instructions to use and input-length truncation."""
+    """Generation and judge input truncation."""
 
-    model_config = ConfigDict(use_attribute_docstrings=True)
-
-    n_instructions: int | None = None
-    """Number of instructions/battles to evaluate. Defaults to the full task."""
+    model_config = ConfigDict(use_attribute_docstrings=True, extra="forbid")
 
     truncate_all_input_chars: int | None = 8192
     """Character cap before model generation. None preserves the full instruction."""
@@ -392,66 +400,6 @@ class GenerationArgs(BaseModel):
     truncate_judge_input_chars: int | None = None
     """Character cap applied to judge-side inputs before evaluation. Unset
     means no judge-side character truncation."""
-
-
-class EloArgs(BaseModel):
-    """Experiment settings for tasks using the ELO protocol."""
-
-    model_config = ConfigDict(use_attribute_docstrings=True)
-
-    baseline_model: str | None = None
-    """Model anchored at 1000 ELO; ratings are reported relative to it."""
-
-    n_bootstraps: int = 20
-    """Number of bootstrap resamples used for ELO confidence intervals."""
-
-    languages: list[str] | None = None
-    """Restrict arena battles to these language codes (e.g. ``["en", "fr"]``).
-    Defaults to all languages."""
-
-    n_instructions_per_language: int | None = None
-    """Cap battles per language (useful for balanced multilingual eval)."""
-
-    elo_random_battles: int | None = None
-    """Sample N arena rows uniformly at random (seeded by ``run.seed``) instead
-    of taking the first N. Mutually exclusive with the ``n_instructions*``
-    caps."""
-
-    soft_elo: bool = True
-    """Use soft (continuous-preference) Bradley-Terry. When False, fall back to
-    hard win/loss/tie labels."""
-
-    soft_elo_temperature: float = 0.3
-    """Initial PairScore temperature for soft-ELO. Overridden by
-    ``calibrate_temperature`` when calibration succeeds."""
-
-    calibrate_temperature: bool = False
-    """MLE-fit the PairScore temperature against human-labeled arena battles
-    before the main run. Ignored when ``soft_elo`` is False."""
-
-    calibration_size: int | None = None
-    """Number of human arena battles to sample for temperature calibration.
-    Defaults to all. Requires ``calibrate_temperature``."""
-
-    def resolve(self, scoring: EloScoringSpec) -> EloArgs:
-        """Resolve the actual task's scoring settings before a run."""
-        parameters = next(
-            (
-                metric.parameters
-                for metric in scoring.metrics
-                if metric.metric == "bradley_terry"
-            ),
-            {},
-        )
-        values = {
-            "soft_elo": parameters.get("soft", scoring.default_soft),
-            "soft_elo_temperature": scoring.default_temperature,
-        }
-        for key in ("n_bootstraps", "baseline_model"):
-            if key in parameters:
-                values[key] = parameters[key]
-        values.update(self.model_dump(exclude_unset=True))
-        return EloArgs.model_validate(values, strict=True)
 
 
 class MetaEvalArgs(BaseModel):
@@ -469,6 +417,30 @@ class MetaEvalArgs(BaseModel):
     """Restrict arena battles to these language codes. Defaults to all languages."""
 
 
+class SamplingArgs(BaseModel):
+    """Select instructions or recorded battle rows after filtering."""
+
+    model_config = ConfigDict(extra="forbid")
+    method: Literal["first", "random"] = "first"
+    limit: int | None = Field(default=None, gt=0)
+    group_by: str | None = Field(default=None, min_length=1)
+    per_group: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _validate_sampling(self):
+        if (self.group_by is None) != (self.per_group is None):
+            raise ValueError(
+                "run.sampling.group_by and per_group must be set together."
+            )
+        if self.method == "random" and (
+            self.limit is None or self.per_group is not None
+        ):
+            raise ValueError(
+                "Random sampling requires a limit and does not accept per_group."
+            )
+        return self
+
+
 class RunArgs(BaseModel):
     """Run-level settings: seed, output location, caching, and logging."""
 
@@ -476,6 +448,8 @@ class RunArgs(BaseModel):
 
     seed: int = 0
     """Random seed for reproducibility."""
+
+    sampling: SamplingArgs = Field(default_factory=SamplingArgs)
 
     filters: dict[str, list[str | int | float | bool]] = Field(default_factory=dict)
     """Select dataset rows by metadata values, e.g. {\"domain\": [\"math\"]}."""
@@ -502,6 +476,8 @@ class RunArgs(BaseModel):
 
 
 class RunConfig(BaseSettings):
+    _require_submission: ClassVar[bool] = True
+
     model_config = SettingsConfigDict(
         protected_namespaces=(),
         nested_model_default_partial_update=True,
@@ -532,14 +508,17 @@ class RunConfig(BaseSettings):
     model: ModelArgs = Field(default_factory=ModelArgs)
     """Model(s) under evaluation and their generation settings."""
 
-    judge: JudgeArgs
+    stage: RunStage = "evaluate"
+    """Generate answers only, or run the complete evaluation."""
+
+    answers: Path | None = None
+    """Saved candidate answers to use instead of generating them."""
+
+    judge: JudgeArgs = Field(default_factory=JudgeArgs)
     """The judge model and scoring behaviour."""
 
     generation: GenerationArgs = Field(default_factory=GenerationArgs)
-    """Instruction count and input truncation."""
-
-    elo: EloArgs | None = None
-    """Runtime settings used only by tasks with an ELO protocol."""
+    """Input truncation."""
 
     meta_eval: MetaEvalArgs | None = None
     """Runtime settings used only by tasks with a meta-evaluation protocol."""
@@ -556,15 +535,11 @@ class RunConfig(BaseSettings):
         task = values.get("resolved_task")
         if task is None and isinstance(values.get("task"), str):
             task = get_packaged_task(values["task"])
-        if task is None:
-            return values
         definition = (
-            task.get("spec") if isinstance(task, dict) else getattr(task, "spec", None)
+            task.get("spec") if isinstance(task, dict) else getattr(task, "spec", {})
         )
         if isinstance(definition, BaseModel):
             definition = definition.model_dump()
-        if not isinstance(definition, dict):
-            return values
         for section in ("protocol", "dataset"):
             overrides = values.get(section)
             if isinstance(overrides, dict) and isinstance(
@@ -688,7 +663,7 @@ class RunConfig(BaseSettings):
             judge_values["swap_mode"] = getattr(
                 task_judge, "default_swap_mode", "fixed"
             )
-        judge_engine_kwargs = self.judge_engine_kwargs()
+        judge_engine_kwargs = self.judge_engine_kwargs() if self.judge.model else {}
         for field, engine_key in (
             ("temperature", "temperature"),
             ("max_out_tokens", "max_tokens"),
@@ -701,22 +676,30 @@ class RunConfig(BaseSettings):
         self.judge = JudgeArgs.model_validate(judge_values)
         self.judge.model_fields_set.intersection_update(judge_fields)
 
-        is_elo = isinstance(protocol, EloProtocol)
         is_meta_eval = isinstance(protocol, MetaEvalProtocol)
-        if self.elo is not None and not is_elo:
-            raise ValueError("elo config is only valid for ELO tasks.")
+        if self.stage == "evaluate" and self.judge.model is None:
+            if self._require_submission or not is_meta_eval:
+                raise ValueError("judge.model is required for evaluation.")
         if self.meta_eval is not None and not is_meta_eval:
             raise ValueError(
                 "meta_eval config is only valid for meta-evaluation tasks."
             )
-        if is_elo:
-            if self.elo is None:
-                self.elo = EloArgs()
+        if self.answers is not None and self.model.name is None:
+            raise ValueError("model.name is required for saved answers.")
+        if self.stage == "generate":
+            if is_meta_eval:
+                raise ValueError(
+                    "Generation is not supported for meta-evaluation tasks."
+                )
             if self.model.name is None:
-                raise ValueError("model.name is required for ELO tasks.")
-            if self.model.baseline is not None:
-                raise ValueError("model.baseline is not supported for ELO tasks.")
-        elif is_meta_eval:
+                raise ValueError("model.name is required.")
+            return self
+        if is_meta_eval:
+            if self.run.sampling != SamplingArgs():
+                raise ValueError(
+                    "Use meta_eval.top_models and "
+                    "meta_eval.battles_per_model to sample meta-evaluation battles instead of run.sampling."
+                )
             if self.meta_eval is None:
                 self.meta_eval = MetaEvalArgs()
             if self.model.name is not None or self.model.baseline is not None:
@@ -730,8 +713,10 @@ class RunConfig(BaseSettings):
                     "meta-evaluation tasks."
                 )
         else:
-            if self.model.name is None and not isinstance(
-                protocol, SingleAnswerProtocol
+            if (
+                self._require_submission
+                and self.model.name is None
+                and not isinstance(protocol, SingleAnswerProtocol)
             ):
                 raise ValueError("model.name is required.")
             if isinstance(protocol, SingleAnswerProtocol):
@@ -739,31 +724,34 @@ class RunConfig(BaseSettings):
                     raise ValueError(
                         "Independent single-answer evaluation does not use a baseline or swapped judging."
                     )
+            elif self.model.baseline is not None:
+                opponents = self.model.baseline
+                if isinstance(opponents, list) and self.model.name in opponents:
+                    raise ValueError("model.baseline must differ from model.name.")
             elif isinstance(protocol.baseline, AllReferencesBaseline):
                 if self.model.name in protocol.baseline.references:
                     raise ValueError(
                         "model.name must differ from the all_references models."
                     )
-                if self.model.baseline is not None:
-                    raise ValueError(
-                        "model.baseline cannot override an all_references policy."
-                    )
-            elif self.model.baseline is None and not isinstance(
-                protocol.baseline, (TaskDefaultBaseline, CategoryDefaultsBaseline)
+            elif protocol.baseline is None or isinstance(
+                protocol.baseline, OfficialOutputsBaseline
             ):
-                raise ValueError(f"model.baseline is required for task {self.task!r}.")
+                raise ValueError(
+                    f"Set model.baseline to one model ID or a list of opponents for task {self.task!r}."
+                )
         return self
 
     def judge_engine_kwargs(self) -> dict[str, object]:
         """Resolve engine inheritance and defaults for this task's judge."""
         assert self.resolved_task is not None
+        shared = self.model.engine_kwargs if self.judge.inherit_model_settings else {}
         if not getattr(
             self.resolved_task.spec.protocol.judge, "use_default_engine_kwargs", True
         ):
-            return {**self.model.engine_kwargs, **self.judge.engine_kwargs}
+            return {**shared, **self.judge.engine_kwargs}
         return build_default_judge_model_kwargs(
             self.judge.model,
-            self.model.engine_kwargs,
+            shared,
             judge_engine_kwargs_override=self.judge.engine_kwargs,
             default_response_format=self.resolved_task.spec.protocol.judge.default_response_format,
         )
@@ -772,8 +760,38 @@ class RunConfig(BaseSettings):
         """Effective judge settings for prompt validation and model construction."""
         return self.judge.model_kwargs(
             base_engine_kwargs=self.judge_engine_kwargs(),
-            fallback_chat_template=self.model.chat_template,
+            fallback_chat_template=self.model.chat_template
+            if self.judge.inherit_model_settings
+            else None,
         )
+
+    def frozen_judge(self) -> JudgeArgs:
+        """Bind inherited judge settings before substituting a different candidate."""
+        return self.judge.model_copy(
+            update={
+                "inherit_model_settings": False,
+                "engine_kwargs": self.judge_engine_kwargs(),
+                "chat_template": self.judge_model_kwargs().get("chat_template"),
+            }
+        )
+
+    @property
+    def resolved_protocol(self) -> ProtocolSpec:
+        """Return the task protocol after applying this run's overrides."""
+        assert self.resolved_task is not None
+        return self.resolved_task.spec.protocol
+
+    @property
+    def preference_settings(self) -> JudgeSpec:
+        """Return the task's judge settings, including preference conversion for pairwise tasks."""
+        return self.resolved_protocol.judge
+
+    @property
+    def preference_temperature(self) -> float | None:
+        """Return the pairwise judge's configured score-to-preference temperature."""
+        judge = self.preference_settings
+        assert isinstance(judge, PairwiseJudgeSpec)
+        return judge.preference_temperature
 
     def for_task(self, task: ResolvedTaskSpec | None) -> RunConfig:
         """Apply task defaults, retaining explicit settings (all saved settings on reload)."""
@@ -802,14 +820,72 @@ class RunConfig(BaseSettings):
         # When neither global is set (direct construction / load_config), use init kwargs.
         if _ACTIVE_CLI_ARGS is None and _ACTIVE_CONFIG_PATH is None:
             return (init_settings,)
-        values = _read_config(_ACTIVE_CONFIG_PATH) if _ACTIVE_CONFIG_PATH else {}
-        if _ACTIVE_CLI_ARGS is not None:
-            cli = CliSettingsSource(settings_cls, cli_parse_args=_ACTIVE_CLI_ARGS)
-            overrides = cli()
-            if "task" in overrides:
-                values = {**values, "task": overrides["task"]}
-            values = _merge_overrides(cls._merge_task_overrides(values), overrides)
+        values = resolve_cli_config(
+            _ACTIVE_CLI_ARGS or [],
+            config_path=_ACTIVE_CONFIG_PATH,
+            settings_cls=settings_cls,
+        )
         return (InitSettingsSource(settings_cls, values),)
+
+
+class PreparationConfig(RunConfig):
+    """Validate a benchmark before its candidate model or submitted judge is known."""
+
+    _require_submission = False
+
+    def for_submission(
+        self,
+        candidate: CandidateModelArgs,
+        *,
+        stage: RunStage = "evaluate",
+        answers: str | Path | None = None,
+    ) -> RunConfig:
+        """Use the submitted checkpoint as the judge for meta-evaluation or as the answer model otherwise."""
+        values = self.model_dump()
+        settings = candidate.model_dump(exclude_unset=True)
+        if self.meta_eval is not None:
+            if answers is not None:
+                raise ValueError(
+                    "Meta-evaluation judges the release's existing answers"
+                )
+            settings["model"] = settings.pop("name")
+            values["judge"].update(settings)
+        else:
+            values["judge"] = self.frozen_judge().model_dump()
+            baselines = self.model.model_dump(
+                exclude=set(CandidateModelArgs.model_fields)
+            )
+            values["model"] = {**baselines, **settings}
+        return RunConfig(**{**values, "stage": stage, "answers": answers})
+
+
+def resolve_cli_config(
+    argv: list[str],
+    *,
+    config_path: str | Path | None = None,
+    settings_cls: type[RunConfig] = RunConfig,
+    allowed_sections: Collection[str] | None = None,
+) -> dict[str, Any]:
+    """Merge task defaults, YAML and CLI overrides into the mapping a command validates."""
+    overrides = parse_overrides(settings_cls, argv)
+    legacy = overrides.pop("elo", None)
+    values = (
+        _read_config(config_path, task_override=overrides.get("task"), cli_elo=legacy)
+        if config_path
+        else {}
+    )
+    if "task" in overrides:
+        values = {**values, "task": overrides["task"]}
+    if not config_path and legacy is not None:
+        migrate(values, legacy)
+    values = settings_cls._merge_task_overrides(values)
+    if allowed_sections is not None and (set(values) | set(overrides)) - set(
+        allowed_sections
+    ):
+        raise ValueError(
+            f"Command accepts {', '.join(sorted(allowed_sections))} settings only."
+        )
+    return _merge_overrides(values, overrides)
 
 
 def build_run_config(argv: list[str] | None = None) -> RunConfig:
@@ -819,7 +895,7 @@ def build_run_config(argv: list[str] | None = None) -> RunConfig:
     """
     global _ACTIVE_CONFIG_PATH, _ACTIVE_CLI_ARGS
     pre = argparse.ArgumentParser(add_help=False)
-    pre.add_argument("--config_path", default=None)
+    pre.add_argument("--config_path", "--config", default=None)
     pre.add_argument("-v", "--verbose", action="count", default=0)
     pre.add_argument("-q", "--quiet", action="store_true")
     pre_args, rest = pre.parse_known_args(argv)
@@ -836,29 +912,51 @@ def build_run_config(argv: list[str] | None = None) -> RunConfig:
     return cfg
 
 
-def _read_config(path: str | Path) -> dict:
+def _read_config(
+    path: str | Path, *, task_override: str | None = None, cli_elo: dict | None = None
+) -> dict:
     """Read YAML, resolving component and prompt paths beside the configuration file."""
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     if not isinstance(data, dict):
         raise ValueError(f"Config file {path} must contain a top-level mapping.")
+    if task_override is not None and task_override != data.get("task"):
+        data["task"] = task_override
+        data.pop("resolved_task", None)
     resolved = data.get("resolved_task")
     hash_matches = isinstance(resolved, dict) and resolved.get("provenance", {}).get(
         "resolved_sha256"
     ) == _canonical_sha256(resolved.get("spec", {}))
+    migrate(data, cli_elo)
+    if data.get("answers") is not None:
+        data["answers"] = str((Path(path).resolve().parent / data["answers"]).resolve())
     resolve_component_paths(data, Path(path).resolve().parent)
     data = RunConfig._merge_task_overrides(data)
     for prompt in config_prompts(data):
         resolve_prompt_paths(prompt, Path(path).resolve().parent)
     if hash_matches:
-        # Path resolution changes the definition, not its source provenance.
-        resolved["provenance"]["resolved_sha256"] = _canonical_sha256(resolved["spec"])
+        # Hash the same defaults and resolved paths that RunConfig validates.
+        resolved = data["resolved_task"]
+        spec = TaskSpec.model_validate(resolved["spec"])
+        resolved["provenance"]["resolved_sha256"] = _canonical_sha256(
+            spec.model_dump(mode="json")
+        )
     return data
 
 
-def load_config(path: str | Path) -> RunConfig:
+@overload
+def load_config(path: str | Path) -> RunConfig: ...
+
+
+@overload
+def load_config[C: RunConfig](path: str | Path, *, settings_cls: type[C]) -> C: ...
+
+
+def load_config(
+    path: str | Path, *, settings_cls: type[RunConfig] = RunConfig
+) -> RunConfig:
     """Load YAML; relative component and prompt paths start beside the YAML file."""
-    return RunConfig(**_read_config(path))
+    return settings_cls(**_read_config(path))
 
 
 def dump_config(cfg: RunConfig, path: str | Path) -> None:

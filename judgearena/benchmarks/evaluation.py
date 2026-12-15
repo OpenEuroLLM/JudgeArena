@@ -1,161 +1,298 @@
 """Shared answer generation, judging, metrics, and artifacts for model evaluation."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
+import pandas as pd
+
 from judgearena.artifacts import (
+    filenames,
     prepare_run_directory,
     run_logging,
     write_annotations,
     write_run_metadata_safely,
 )
+from judgearena.artifacts.generation import read_answers, save_generation
+from judgearena.artifacts.run import finish_evaluation, write_annotation_csv
 from judgearena.battles import judged_battles
 from judgearena.benchmarks.execution import build_judge
-from judgearena.benchmarks.pairwise.baselines import resolve_baseline_plan
+from judgearena.benchmarks.inputs import SelectedInputs, select_inputs
+from judgearena.benchmarks.pairwise.calibration import freeze_preference_temperature
 from judgearena.benchmarks.pairwise.comparisons import (
     preload_model_outputs,
     prepare_answers,
     prepare_comparisons,
 )
-from judgearena.benchmarks.pairwise.judging import prepare_pairwise_judging
-from judgearena.benchmarks.scoring import build_metrics, calculate_metrics
-from judgearena.datasets import load_task_data, resolve_dataset_filters
-from judgearena.datasets.data import _require_columns
+from judgearena.benchmarks.pairwise.graph import (
+    opponent_panel as bind_opponents,
+)
+from judgearena.benchmarks.pairwise.graph import (
+    prepare_candidate_comparisons,
+    scoring_reference_rows,
+)
+from judgearena.benchmarks.pairwise.judging import (
+    prepare_pairwise_judging,
+    prepare_recorded_references,
+)
+from judgearena.benchmarks.scoring import (
+    build_metrics,
+    calculate_metrics,
+    validate_metric_references,
+)
+from judgearena.datasets import load_task_data
+from judgearena.datasets.data import _require_columns, with_instruction_metadata
 from judgearena.evaluate import (
     prepare_single_answer_judging,
     resolve_run_judge_prompt,
 )
 from judgearena.judging import answer_samples
 from judgearena.log import get_logger
-from judgearena.prompts.registry import prompt_metadata
-from judgearena.reports import AnnotationReport, BattleReport
+from judgearena.prompts.registry import ResolvedJudgePrompt, prompt_metadata
+from judgearena.reports import AnnotationReport, BattleReport, ComparisonReport
 from judgearena.tasks.schema import ResolvedTaskSpec
 
 if TYPE_CHECKING:
+    from judgearena.benchmarks.pairwise.baselines import BaselinePlan
+    from judgearena.benchmarks.scoring import ConfiguredMetrics
     from judgearena.config import RunConfig
+    from judgearena.datasets.data import CompletionData
 
 logger = get_logger(__name__)
 
 
+def _answer_columns(data, generation_mode):
+    columns = {"model", "completion"}
+    if data.model_outputs is not None:
+        columns.update(set(data.model_outputs) - {"instruction_index"})
+    if generation_mode in (
+        "multi_turn_chat",
+        "provided_messages",
+    ):
+        columns.add("messages")
+    return columns
+
+
+def prepare_independent_judge(cfg, data, instructions, prompt=None):
+    """Validate single-answer prompts against the fields preparation can supply."""
+    if prompt is None:
+        prompt = resolve_run_judge_prompt(
+            cfg.resolved_task,
+            cfg.judge,
+            multi_turn=cfg.resolved_task.spec.protocol.generation.mode
+            == "multi_turn_chat",
+        )
+    columns = set(instructions)
+    if cfg.model.name is not None:
+        columns.update(
+            _answer_columns(data, cfg.resolved_task.spec.protocol.generation.mode)
+        )
+        if "messages" in instructions:
+            columns.add("input_messages")
+    return prepare_single_answer_judging(
+        cfg, prompt, instructions, available_columns=columns
+    )
+
+
 @run_logging()
 def run_evaluation(
-    cfg: "RunConfig", resolved_task: ResolvedTaskSpec | None = None, *, data=None
-):
-    """Load or generate answers, judge them, and save annotations and metrics."""
+    cfg: RunConfig,
+    resolved_task: ResolvedTaskSpec | None = None,
+    *,
+    data: CompletionData | None = None,
+    prepared: SelectedInputs | None = None,
+    output_dir: str | Path | None = None,
+    baseline_plan: BaselinePlan | None = None,
+    opponent_panel: pd.DataFrame | None = None,
+    metrics: ConfiguredMetrics | None = None,
+) -> Path | pd.Series | pd.DataFrame:
+    """Load or generate answers, judge them, and save annotations and metrics.
+
+    Each opponent_panel row identifies a prompt by instruction_index and supplies
+    one saved opponent answer in model_b and completion_b.
+    A restored selection already contains the final prompts and scoring history.
+
+    Generation returns the saved answer manifest path. Evaluation returns its
+    report path for an explicit output directory, or the annotation table
+    (single-answer) or preference series (pairwise) otherwise.
+    """
 
     run_started_at = datetime.now(UTC)
 
     cfg = cfg.for_task(resolved_task)
     resolved_task = cfg.resolved_task
+    assert resolved_task is not None
     independent = resolved_task.spec.protocol.runner == "single_answer"
+    task_data = data if data is not None else load_task_data(resolved_task)
+    comparison_rng = np.random.default_rng(cfg.run.seed)
+    if prepared is None:
+        task_data, selected = select_inputs(
+            cfg,
+            task_data,
+            comparison_rng,
+            baseline_plan=baseline_plan,
+            opponent_panel=opponent_panel,
+        )
+    else:
+        if opponent_panel is not None or baseline_plan is not None:
+            raise ValueError("Prepared inputs already specify the opponents")
+        selected = prepared
+    instructions_df = selected.instructions
+    if cfg.model.name is None:
+        _require_columns(instructions_df, {"completion"}, "Independent judging")
+    baseline_plan = selected.baseline_plan
+    opponent_panel = (
+        bind_opponents(selected.recorded_panel)
+        if selected.recorded_panel is not None
+        else selected.supplied_panel
+    )
+    if opponent_panel is not None:
+        opponent_panel = with_instruction_metadata(opponent_panel, instructions_df)
+    # Restored history already contains any judgments requested at creation.
+    battles = selected.history if prepared is None else None
+    task_data = preload_model_outputs(
+        task_data,
+        ([] if cfg.answers is not None or cfg.model.name is None else [cfg.model.name])
+        + (selected.reference_models if baseline_plan else []),
+    )
+
+    if cfg.answers is not None:
+        saved = read_answers(cfg.answers, cfg, instructions_df)
+        outputs = task_data.model_outputs
+        if outputs is not None:
+            saved = pd.concat(
+                [outputs.loc[outputs.model != cfg.model.name], saved], ignore_index=True
+            )
+        task_data = replace(task_data, model_outputs=saved)
+    if cfg.stage == "generate":
+        folder = prepare_run_directory(
+            cfg,
+            output_dir
+            or Path(cfg.run.result_folder)
+            / f"{cfg.task}-{cfg.model.name.replace('/', '_')}-generate-{run_started_at:%Y%m%d_%H%M%S}",
+        )
+        answers = prepare_answers(
+            cfg, task_data, instructions_df, cfg.model.name, role="A"
+        )
+        manifest = save_generation(folder, cfg, instructions_df, answers)
+        logger.info("Saved candidate answers to %s.", folder / filenames.ANSWERS)
+        return manifest
+
+    if (
+        not independent
+        and prepared is None
+        and battles is None
+        and cfg.preference_settings.annotate_references
+    ):
+        raise ValueError("Historical annotation requires recorded reference battles")
+    if metrics is None:
+        metrics = build_metrics(resolved_task.spec.protocol.scoring.metrics)
+    history = selected.history
+    if history is not None:
+        annotate = battles is not None and cfg.preference_settings.annotate_references
+        metrics = validate_metric_references(
+            metrics,
+            history,
+            annotate_references=annotate,
+        )
+        if annotate:
+            cfg = freeze_preference_temperature(cfg, history, rng=comparison_rng)
     resolved_prompt = resolve_run_judge_prompt(
         resolved_task,
         cfg.judge,
         multi_turn=resolved_task.spec.protocol.generation.mode == "multi_turn_chat",
     )
-    metrics = build_metrics(resolved_task.spec.protocol.scoring.metrics)
-    task_data = (data if data is not None else load_task_data(resolved_task)).select(
-        resolve_dataset_filters(resolved_task, cfg.run.filters)
+    name = "-".join(
+        part for part in (cfg.task, cfg.model.name, cfg.judge.model) if part is not None
     )
-    instructions_df = task_data.instructions
-    n_instructions = cfg.generation.n_instructions
-    if n_instructions is not None:
-        limit_by = resolved_task.spec.protocol.limit_by
-        if limit_by is None:
-            instructions_df = instructions_df.head(n_instructions)
-        else:
-            selected = instructions_df[limit_by].drop_duplicates().head(n_instructions)
-            instructions_df = instructions_df.loc[
-                instructions_df[limit_by].isin(selected)
-            ]
-
-    if instructions_df.empty:
-        raise ValueError("No instructions selected for evaluation.")
-
-    baseline_plan = None
-    if not independent:
-        baseline_plan = resolve_baseline_plan(
-            task_id=cfg.task,
-            task=resolved_task,
-            runtime_baseline=cfg.model.baseline,
-            instructions=instructions_df,
-        )
-    output_columns = set()
-    if cfg.model.name is not None:
-        task_data = preload_model_outputs(
-            task_data,
-            [cfg.model.name] + (baseline_plan.unique_models if baseline_plan else []),
-        )
-        output_columns = {"model", "completion"}
-        if task_data.model_outputs is not None:
-            output_columns.update(set(task_data.model_outputs) - {"instruction_index"})
-        if resolved_task.spec.protocol.generation.mode in (
-            "multi_turn_chat",
-            "provided_messages",
-        ):
-            output_columns.add("messages")
-        if independent and "messages" in instructions_df:
-            output_columns.add("input_messages")
-    else:
-        _require_columns(instructions_df, {"completion"}, "Independent judging")
-
     if independent:
-        available_columns = set(instructions_df) | output_columns
+        judge = prepare_independent_judge(
+            cfg, task_data, instructions_df, resolved_prompt
+        )
     else:
-        available_columns = set(instructions_df) | {
+        context = opponent_panel if opponent_panel is not None else instructions_df
+        output_columns = _answer_columns(
+            task_data, resolved_task.spec.protocol.generation.mode
+        )
+        available_columns = set(context) | {
             f"{column}_{slot}" for column in output_columns for slot in ("a", "b")
         }
+        if opponent_panel is not None:
+            available_columns.update(
+                ("instruction_id", "question_id", "cache_orientation", "source")
+            )
         if resolved_task.spec.protocol.judge.turns is not None:
             available_columns.update(
                 ("turn", "question_id", "source_instruction_index")
             )
-
-    if independent:
-        judge = prepare_single_answer_judging(
-            cfg, resolved_prompt, instructions_df, available_columns=available_columns
-        )
-        default_temperature = None
-        name = "-".join(
-            part
-            for part in (cfg.task, cfg.model.name, cfg.judge.model)
-            if part is not None
-        )
-    else:
         judge, default_temperature = prepare_pairwise_judging(
-            cfg, resolved_prompt, instructions_df, available_columns=available_columns
+            cfg,
+            resolved_prompt,
+            context,
+            available_columns=available_columns,
+            reference_battles=battles,
+            calibration_rng=comparison_rng
+            if selected.recorded_panel is not None
+            else None,
+            # Sampled battles already randomize candidate orientation.
+            swap_mode="fixed"
+            if opponent_panel is not None
+            and "candidate_slot" in opponent_panel
+            and cfg.judge.swap_mode != "both"
+            else None,
         )
-        name = f"{cfg.task}-{cfg.model.name}-{baseline_plan.display_name}-{cfg.judge.model}-{cfg.judge.swap_mode}"
+        if baseline_plan is not None:
+            name = f"{cfg.task}-{cfg.model.name}-{baseline_plan.display_name}-{cfg.judge.model}-{cfg.judge.swap_mode}"
 
     name = name.replace("/", "_")
     run_ts = run_started_at.strftime("%Y%m%d_%H%M%S")
     res_folder = prepare_run_directory(
-        cfg, Path(cfg.run.result_folder) / f"{name}-{run_ts}"
+        cfg,
+        output_dir
+        if output_dir is not None
+        else Path(cfg.run.result_folder) / f"{name}-{run_ts}",
     )
 
-    logger.info("Evaluating %s.", name)
+    logger.info(
+        "Evaluating %s on %s with judge %s.", cfg.model.name, cfg.task, cfg.judge.model
+    )
+    answers = (
+        prepare_answers(cfg, task_data, instructions_df, cfg.model.name, role="A")
+        if cfg.model.name is not None
+        else None
+    )
     if independent:
-        samples = instructions_df.copy()
-        if cfg.model.name is not None:
-            answers = prepare_answers(
-                cfg, task_data, instructions_df, cfg.model.name, role="A"
-            )
-            samples = answer_samples(instructions_df, answers)
+        samples = (
+            answer_samples(instructions_df, answers)
+            if answers is not None
+            else instructions_df.copy()
+        )
+        annotations, prompts = judge(build_judge(cfg), samples)
+        judgment_metadata = {"judge_prompts": prompt_metadata(prompts)}
+    elif opponent_panel is not None:
+        samples, source_ids = prepare_candidate_comparisons(
+            opponent_panel,
+            answers,
+            turns=resolved_task.spec.protocol.judge.turns,
+        )
     else:
         samples, source_ids = prepare_comparisons(
-            cfg, task_data, instructions_df, baseline_plan
+            cfg, task_data, instructions_df, baseline_plan, answers=answers
         )
-    judge_chat_model = build_judge(cfg, default_temperature=default_temperature)
-    if independent:
-        annotations, prompts = judge(judge_chat_model, samples)
-        judgment_metadata = {"judge_prompts": prompt_metadata(prompts)}
-    else:
+    if not independent:
+        judge_chat_model = build_judge(cfg, default_temperature=default_temperature)
         annotations, outcomes, judgment_metadata = judge(
             judge_chat_model, samples, source_ids=source_ids
         )
-    judge_prompt_variants = judgment_metadata["judge_prompts"]
-    annotations["judge"] = cfg.judge.model
-    write_annotations(annotations, res_folder / f"{name}-annotations.csv")
+    # Keep the judgments available if reference annotation or scoring fails.
+    annotations = annotations.assign(judge=cfg.judge.model)
+    write_annotation_csv(
+        annotations, res_folder, prefix=name if output_dir is None else None
+    )
 
     metric_data = (
         annotations
@@ -168,18 +305,91 @@ def run_evaluation(
             judge_max_out_tokens=cfg.judge.max_out_tokens,
         )
     )
+    reference_outcomes = None
+    reference_annotations = None
+    reference_battles = selected.history
+    if battles is not None:
+        reference_battles, reference_annotations, reference_outcomes = (
+            prepare_recorded_references(cfg, battles, model=judge_chat_model)
+        )
+    reference_rows = (
+        scoring_reference_rows(reference_battles)
+        if battles is not None and reference_battles is not None
+        else None
+    )
     metric_results = calculate_metrics(
         metric_data,
         metrics,
         runtime={
             "seed": cfg.run.seed,
-            "references": baseline_plan.unique_models if baseline_plan else [],
+            "reference_battles": reference_battles,
+            "references": selected.reference_models,
         },
     )
 
+    result = _EvaluationResult(
+        samples=samples,
+        answers=answers,
+        annotations=annotations,
+        metric_data=metric_data,
+        scores=metric_results,
+        judgment_metadata=judgment_metadata,
+        preferences=None if independent else outcomes["pref"].rename(None),
+        reference_battles=reference_rows,
+        reference_annotations=reference_annotations,
+        reference_outcomes=reference_outcomes,
+    )
+    report_path = _save_evaluation(
+        cfg,
+        selected,
+        result,
+        res_folder,
+        resolved_prompt=resolved_prompt,
+        metrics=metrics,
+        run_started_at=run_started_at,
+    )
+    if output_dir is not None:
+        return report_path
+    return annotations if result.preferences is None else result.preferences
+
+
+@dataclass(frozen=True)
+class _EvaluationResult:
+    """Scored rows and raw judgments from one completed answer evaluation."""
+
+    samples: pd.DataFrame
+    answers: pd.DataFrame | None
+    annotations: pd.DataFrame
+    metric_data: pd.DataFrame
+    scores: dict[str, dict[str, object]]
+    judgment_metadata: dict[str, object]
+    preferences: pd.Series | None
+    reference_battles: pd.DataFrame | None
+    reference_annotations: pd.DataFrame | None
+    reference_outcomes: pd.DataFrame | None
+
+
+def _save_evaluation(
+    cfg: RunConfig,
+    selected: SelectedInputs,
+    result: _EvaluationResult,
+    res_folder: Path,
+    *,
+    resolved_prompt: ResolvedJudgePrompt,
+    metrics: ConfiguredMetrics,
+    run_started_at: datetime,
+) -> Path:
+    """Render the report and save its inputs and results before checksumming the run."""
+    independent = result.preferences is None
+    baseline_plan = selected.baseline_plan
+    panel = (
+        selected.recorded_panel
+        if selected.recorded_panel is not None
+        else selected.supplied_panel
+    )
     metadata = {
         **resolved_prompt.metadata(),
-        **judgment_metadata,
+        **result.judgment_metadata,
         "strip_thinking_before_judging": cfg.judge.strip_thinking_before_judging,
         "battle_thinking_token_budget": cfg.judge.battle_thinking_token_budget,
     }
@@ -188,41 +398,50 @@ def run_evaluation(
             task=cfg.task,
             model=cfg.model.name,
             judge_model=cfg.judge.model,
-            metrics=metric_results,
-            num_samples=len(annotations),
+            metrics=result.scores,
+            num_samples=len(result.annotations),
             metadata=metadata,
             result_folder=str(res_folder),
         )
-        result = annotations
+    elif panel is not None:
+        report = ComparisonReport(
+            task=cfg.resolved_task.task,
+            judge_model=cfg.judge.model,
+            metrics=result.scores,
+            num_battles=len(panel),
+            model_name=cfg.model.name,
+            sampling_metadata={
+                **(selected.sampling_metadata or {}),
+                **result.judgment_metadata,
+            },
+        )
     else:
-        result = outcomes["pref"].rename(None)
         report = BattleReport(
             task=cfg.task,
             model_a=cfg.model.name,
             model_b=baseline_plan.display_name,
             judge_model=cfg.judge.model,
-            metrics=metric_results,
+            metrics=result.scores,
             swap_mode=cfg.judge.swap_mode,
             result_folder=str(res_folder),
-            preferences=result.tolist(),
+            preferences=result.preferences.tolist(),
             metadata={
-                "baseline_models": baseline_plan.unique_models,
+                "baseline_models": selected.reference_models,
                 **metadata,
             },
         )
-    results = report.to_dict()
     report.render(metrics)
-    report.save(res_folder / f"results-{name}.json")
-
-    eval_instruction_index = annotations["instruction_index"].drop_duplicates().tolist()
-    evaluated = samples.loc[eval_instruction_index]
+    eval_instruction_index = (
+        result.annotations["instruction_index"].drop_duplicates().tolist()
+    )
+    evaluated = result.samples.loc[eval_instruction_index]
 
     write_run_metadata_safely(
         task=cfg.resolved_task,
         output_dir=res_folder,
         entrypoint="judgearena.benchmarks.evaluation.run_evaluation",
         run=cfg.model_dump(),
-        results=results,
+        results=report.model_dump(exclude={"metrics"}, exclude_none=True),
         input_payloads={
             "instruction_index": eval_instruction_index,
             **(
@@ -247,8 +466,44 @@ def run_evaluation(
         },
         judge_system_prompt=resolved_prompt.system_prompt,
         judge_user_prompt_template=resolved_prompt.user_prompt_template,
-        judge_prompt_variants=judge_prompt_variants,
+        judge_prompt_variants=result.judgment_metadata["judge_prompts"],
         started_at_utc=run_started_at,
     )
 
-    return result
+    answers = (
+        result.answers.rename_axis("instruction_index").reset_index()
+        if result.answers is not None
+        else None
+    )
+    frames = {
+        "answers": (filenames.ANSWERS, answers),
+        "annotations": (filenames.ANNOTATIONS, result.annotations),
+        "reference_battles": (
+            filenames.RUN_REFERENCE_BATTLES,
+            result.reference_battles,
+        ),
+        "reference_annotations": (
+            filenames.RUN_REFERENCE_ANNOTATIONS,
+            result.reference_annotations,
+        ),
+        "reference_outcomes": (
+            filenames.RUN_REFERENCE_OUTCOMES,
+            result.reference_outcomes,
+        ),
+    }
+    if not independent:
+        frames["metric_data"] = (filenames.OUTCOMES, result.metric_data)
+
+    artifacts: dict[str, Path] = {}
+    for role, (filename, frame) in frames.items():
+        if frame is not None:
+            artifacts[role] = res_folder / filename
+            write_annotations(frame, artifacts[role])
+    if independent:
+        artifacts["metric_data"] = artifacts["annotations"]
+    return finish_evaluation(
+        res_folder,
+        report,
+        model=cfg.model.name,
+        artifacts=artifacts,
+    )

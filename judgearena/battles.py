@@ -9,14 +9,14 @@ completions and judge transcripts stay in the cache for now.
 
 from __future__ import annotations
 
-import json
-from dataclasses import asdict, dataclass, fields
+from collections.abc import Iterable
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
-from judgearena.artifacts import to_jsonable
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 
 def preference_values(values: pd.Series) -> pd.Series:
@@ -73,6 +73,36 @@ def hard_preferences(values: pd.Series) -> pd.Series:
     return pd.Series(np.sign(prefs - 0.5) / 2 + 0.5, index=prefs.index)
 
 
+def comparison_components(
+    df: pd.DataFrame, models: Iterable[str] | None = None
+) -> list[frozenset[str]]:
+    """Return connected components of the model comparison graph."""
+    if df.model_a.isna().any() or df.model_b.isna().any():
+        raise ValueError("Comparison rows require both model names.")
+    a, b = df.model_a.astype(str), df.model_b.astype(str)
+    requested = set(models) if models is not None else set()
+    names = pd.Index(sorted(requested | set(a) | set(b)))
+    edges = names.get_indexer(a), names.get_indexer(b)
+    graph = coo_matrix((np.ones(len(df)), edges), shape=(len(names), len(names)))
+    _, labels = connected_components(graph, directed=False)
+    return [frozenset(group) for group in names.groupby(labels).values()]
+
+
+def require_connected_pool(df: pd.DataFrame, models: Iterable[str] = ()) -> None:
+    """Reject comparison pools whose Bradley-Terry offsets are unidentified."""
+    components = comparison_components(df, models)
+    if len(components) != 1:
+        rendered = [sorted(component) for component in components]
+        raise ValueError(f"Comparison graph is disconnected: {rendered}.")
+
+
+def has_support(battles: pd.DataFrame, minimum: int) -> pd.Series:
+    """Mark rows whose two models each appear in at least ``minimum`` rows."""
+    counts = pd.concat([battles["model_a"], battles["model_b"]]).value_counts()
+    supported = counts[counts >= minimum].index
+    return battles["model_a"].isin(supported) & battles["model_b"].isin(supported)
+
+
 def swap_comparison_slots(
     comparisons: pd.DataFrame, reverse_order: pd.Series | np.ndarray
 ) -> pd.DataFrame:
@@ -125,12 +155,12 @@ def pairwise_aliases(
     return aliases
 
 
-def focal_battles(battles: pd.DataFrame) -> pd.DataFrame:
+def focal_battles(battles: pd.DataFrame, *, pref_col: str = "pref") -> pd.DataFrame:
     """Normalize rows carrying an evaluation model to the focal/opponent view."""
     if "evaluation_model" not in battles:
         return battles
     frame = battles.loc[battles["evaluation_model"].notna()].copy()
-    required = {"model_a", "model_b", "pref"}
+    required = {"model_a", "model_b", pref_col}
     missing = sorted(required - set(frame.columns))
     if missing:
         raise ValueError(f"Evaluation battles are missing columns: {missing}.")
@@ -141,7 +171,7 @@ def focal_battles(battles: pd.DataFrame) -> pd.DataFrame:
             "Each evaluation battle must contain its evaluation model exactly once."
         )
     frame = frame.assign(**pairwise_aliases(frame, model_is_a=focal_is_a))
-    frame["pref"] = frame["pref"].where(focal_is_a, 1 - frame["pref"])
+    frame[pref_col] = frame[pref_col].where(focal_is_a, 1 - frame[pref_col])
     return frame
 
 
@@ -157,6 +187,7 @@ def judged_battles(
     frame = judgments.reset_index(drop=True).copy()
     frame["pref"] = preference_values(judgments["pref"]).to_numpy()
     frame["pref_hard"] = hard_preferences(frame["pref"])
+    frame["winner"] = winner_labels(frame["pref"])
     frame["orientation"] = judgments["orientation"].to_numpy()
     frame["evaluation_model"] = evaluation_model
     frame["source"] = "llm-judge"
@@ -227,28 +258,7 @@ class RatingEntry:
     ci_low: float
     ci_high: float
     n_battles: int
-    source: str  # "evaluated" (model under test) | "human"
-
-
-@dataclass
-class Leaderboard:
-    """Per-model ratings (mean + bootstrap CI) plus the run metadata that produced them.
-
-    Named distinctly from :class:`judgearena.reports.EloReport`,
-    which is the console/``results-*.json`` run report; this is the narrower
-    ``elo_ratings.json`` leaderboard artifact with per-model CIs.
-    """
-
-    arena: str
-    model: str
-    judge_model: str
-    n_bootstraps: int
-    seed: int
-    ratings: list[RatingEntry]
-
-    def write(self, path: str | Path) -> None:
-        with Path(path).open("w") as f:
-            json.dump(to_jsonable(asdict(self)), f, indent=2, allow_nan=False)
+    source: str  # "evaluated" (model under test) | "reference"
 
 
 def summarize_bootstrap(
@@ -271,7 +281,7 @@ def summarize_bootstrap(
                 ci_low=float(lo),
                 ci_high=float(hi),
                 n_battles=int(battle_counts.get(m, 0)),
-                source="evaluated" if m == model_under_test else "human",
+                source="evaluated" if m == model_under_test else "reference",
             )
         )
     entries.sort(key=lambda e: -e.rating)

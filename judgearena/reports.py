@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from judgearena.constants import REPORT_SCHEMA_VERSION
+
 if TYPE_CHECKING:
     from judgearena.benchmarks.scoring import ConfiguredMetrics
 
@@ -26,7 +28,7 @@ class Report(BaseModel, abc.ABC):
     @computed_field
     @property
     def schema_version(self) -> str:
-        return "2"
+        return REPORT_SCHEMA_VERSION
 
     @computed_field
     @property
@@ -37,14 +39,29 @@ class Report(BaseModel, abc.ABC):
     def render(self, metrics: ConfiguredMetrics = ()) -> None: ...
 
     def to_dict(self) -> dict:
-        return self.model_dump(by_alias=True, exclude_none=True)
+        return self.model_dump(exclude_none=True)
 
-    def save(self, path: str | Path) -> Path:
+    def save(
+        self,
+        path: str | Path,
+        *,
+        model: str | None = None,
+        artifacts: dict[str, str] | None = None,
+        files: dict[str, str] | None = None,
+    ) -> Path:
+        """Save the report with optional run artifacts and their checksums."""
         from judgearena.artifacts import to_jsonable
 
         output = Path(path)
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(to_jsonable(self.to_dict()), indent=2) + "\n")
+        payload = self.to_dict()
+        if model is not None:
+            payload["model"] = model
+        if artifacts is not None:
+            payload["artifacts"] = artifacts
+        if files is not None:
+            payload["files"] = files
+        output.write_text(json.dumps(to_jsonable(payload), indent=2) + "\n")
         return output
 
 
@@ -52,8 +69,8 @@ class BattleReport(Report):
     """Metric results for pairwise and MT-Bench evaluations."""
 
     task: str
-    model_a: str = Field(serialization_alias="model_A")
-    model_b: str = Field(serialization_alias="model_B")
+    model_a: str
+    model_b: str
     judge_model: str
     metrics: dict[str, dict[str, object]]
     swap_mode: str | None = None
@@ -76,10 +93,10 @@ class BattleReport(Report):
         print("=" * 60 + "\n")
 
 
-class EloReport(Report):
-    """Configured battle metrics for one model against an arena."""
+class ComparisonReport(Report):
+    """Configured metrics for one model evaluated against a comparison graph."""
 
-    arena: str
+    task: str
     judge_model: str
     metrics: dict[str, dict[str, object]]
     num_battles: int
@@ -90,7 +107,7 @@ class EloReport(Report):
         from judgearena.benchmarks.scoring import render_metrics
 
         print(f"\n=== Results for {self.model_name} ===")
-        print(f"Arena: {self.arena} | Judge: {self.judge_model}")
+        print(f"Task: {self.task} | Judge: {self.judge_model}")
         print(render_metrics(self.metrics, metrics))
 
 
@@ -98,7 +115,6 @@ class MetaEvalReport(Report):
     """Configured metrics and run context for judge meta-evaluation."""
 
     task: str
-    arena: str
     judge_model: str
     prompt_preset: str
     languages: list[str]
@@ -111,7 +127,7 @@ class MetaEvalReport(Report):
         from judgearena.benchmarks.scoring import render_metrics
 
         print(f"\n=== Meta-eval: {self.task} ===")
-        print(f"Arena: {self.arena} | Judge: {self.judge_model}")
+        print(f"Judge: {self.judge_model}")
         print(
             f"Models: {len(self.top_models)} | Sampled battles: {self.n_sampled_battles} | "
             f"Swap mode: {self.swap_mode}"

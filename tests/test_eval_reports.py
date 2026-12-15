@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 
 import pandas as pd
 
-from judgearena.reports import BattleReport, EloReport
+from judgearena.reports import BattleReport, ComparisonReport
 from judgearena.utils.eval import PrefSummary, compute_pref_summary
 
 
@@ -48,10 +48,8 @@ def _summary(
 
 
 def test_report_compatibility_exports():
-    from judgearena.benchmarks.elo.runner import EloReport as RunnerEloReport
     from judgearena.utils.eval import BattleReport as UtilsBattleReport
 
-    assert RunnerEloReport is EloReport
     assert UtilsBattleReport is BattleReport
 
 
@@ -71,8 +69,8 @@ def test_battlereport_to_dict_arena_shape():
     assert d["schema_version"] == "2"
     assert d["report_type"] == "BattleReport"
     assert d["task"] == "alpaca-eval"
-    assert d["model_A"] == "my-model"
-    assert d["model_B"] == "gpt4"
+    assert d["model_a"] == "my-model"
+    assert d["model_b"] == "gpt4"
     assert d["judge_model"] == "judge"
     assert d["swap_mode"] == "fixed"
     assert d["result_folder"] == "/tmp/run"
@@ -120,8 +118,8 @@ def test_battlereport_to_dict_mtbench_shape():
     d = report.to_dict()
     assert d["schema_version"] == "2"
     assert d["report_type"] == "BattleReport"
-    assert d["model_A"] == "my-model"
-    assert d["model_B"] == "baseline"
+    assert d["model_a"] == "my-model"
+    assert d["model_b"] == "baseline"
     assert d["metrics"] == report.metrics
     assert (
         d["metrics"]["pairwise_win_rate"]["groups"]["category"][0]["group"] == "writing"
@@ -258,13 +256,14 @@ def test_battle_report_save_round_trip(tmp_path):
     loaded = json.loads(path.read_text())
 
     assert loaded == report.to_dict()
+    assert {"model_A", "model_B"}.isdisjoint(loaded)
     assert loaded["schema_version"] == "2"
     assert loaded["report_type"] == "BattleReport"
 
 
-def test_eloreport_to_dict_envelope():
-    report = EloReport(
-        arena="chatbot-arena",
+def test_comparison_report_to_dict_envelope():
+    report = ComparisonReport(
+        task="chatbot-arena",
         judge_model="judge",
         metrics={"bradley_terry": {"ratings": {"my-model": 1000.0}}},
         num_battles=10,
@@ -274,12 +273,12 @@ def test_eloreport_to_dict_envelope():
 
     result = report.to_dict()
     assert result == {
-        "arena": "chatbot-arena",
+        "task": "chatbot-arena",
         "judge_model": "judge",
         "metrics": {"bradley_terry": {"ratings": {"my-model": 1000.0}}},
         "num_battles": 10,
         "model_name": "my-model",
         "sampling_metadata": {"sampling_mode": "head"},
         "schema_version": "2",
-        "report_type": "EloReport",
+        "report_type": "ComparisonReport",
     }

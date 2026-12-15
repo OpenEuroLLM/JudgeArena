@@ -47,16 +47,44 @@ class MetricRequest(Protocol):
     """The request fields needed to construct and group one metric."""
 
     metric: str
+    name: str | None
     breakdown_by: tuple[str, ...]
-    parameters: Mapping[str, object]
+
+    @property
+    def parameters(self) -> Mapping[str, object]:
+        """Keyword arguments supplied to the metric constructor."""
+        ...
 
 
 @dataclass(frozen=True)
 class MeanScoreMetric:
-    """Average finite scalar annotations on their original scale."""
+    """Average scalar scores and any parsed.details.criteria scores, counting missing values."""
 
     def calculate(self, annotations: pd.DataFrame) -> dict[str, object]:
-        scores = pd.to_numeric(annotations["score"], errors="raise")
+        result = self._summarize(annotations["score"])
+        if "parsed" in annotations:
+            values = [
+                parsed["details"].get("criteria", {})
+                if isinstance(parsed, dict) and isinstance(parsed.get("details"), dict)
+                else {}
+                for parsed in annotations.parsed
+            ]
+            criteria = pd.DataFrame(
+                [value if isinstance(value, dict) else {} for value in values],
+                index=annotations.index,
+            ).apply(pd.to_numeric, errors="coerce")
+            criteria = criteria.replace([np.inf, -np.inf], np.nan).dropna(
+                axis=1, how="all"
+            )
+            if len(criteria.columns):
+                result["criteria"] = {
+                    name: self._summarize(criteria[name]) for name in criteria
+                }
+        return result
+
+    @staticmethod
+    def _summarize(scores: pd.Series) -> dict[str, object]:
+        scores = pd.to_numeric(scores, errors="raise")
         if not np.isfinite(scores.dropna()).all():
             raise ValueError("Scores must be finite or missing.")
         return {
@@ -81,7 +109,8 @@ _METRIC_TYPES: dict[str, type[_Metric]] = {
     "absolute_score": AbsoluteScoreMetric,
 }
 
-ConfiguredMetrics = tuple[tuple[MetricRequest, _Metric | Exception], ...]
+ConfiguredMetric = tuple[MetricRequest, _Metric | Exception]
+ConfiguredMetrics = tuple[ConfiguredMetric, ...]
 
 
 def register_metric[T: type[_Metric]](name: str):
@@ -146,8 +175,13 @@ def build_metrics(
     requests: Sequence[MetricRequest],
     *,
     parameter_overrides_by_metric: Mapping[str, Mapping[str, object]] | None = None,
+    strict: bool = False,
 ) -> ConfiguredMetrics:
-    """Build metrics in order, retaining construction failures for the report."""
+    """Return request/metric pairs in request order, applying named parameter overrides.
+
+    With strict=True, raise the first construction error. By default each
+    failed request is paired with its exception so the report can include it.
+    """
     overrides = parameter_overrides_by_metric or {}
     configured: list[tuple[MetricRequest, _Metric | Exception]] = []
     for request in requests:
@@ -159,16 +193,37 @@ def build_metrics(
             metric = build_metric(request.metric, parameters)
             configured.append((request, metric))
         except Exception as exc:
+            if strict:
+                raise
             logger.warning("Skipping metric %r: %s", request.metric, exc)
             configured.append((request, exc))
     return tuple(configured)
 
 
+def validate_metric_references(
+    metrics: ConfiguredMetrics,
+    battles: pd.DataFrame,
+    *,
+    annotate_references: bool,
+) -> ConfiguredMetrics:
+    """Keep failures in the report, or stop before inference if no metric can run."""
+    checked: list[ConfiguredMetric] = []
+    for request, metric in metrics:
+        validate = getattr(metric, "validate_references", None)
+        if validate is not None:
+            try:
+                validate(battles, annotate_references=annotate_references)
+            except Exception as exc:
+                metric = exc
+        checked.append((request, metric))
+    if checked and all(isinstance(metric, Exception) for _, metric in checked):
+        raise ValueError("; ".join(str(error) for _, error in checked))
+    return tuple(checked)
+
+
 def prefetch_metrics(requests: Sequence[MetricRequest]) -> None:
     """Prepare external scoring assets, failing if a metric cannot be prepared."""
-    for _, metric in build_metrics(requests):
-        if isinstance(metric, Exception):
-            raise metric
+    for _, metric in build_metrics(requests, strict=True):
         prefetch = getattr(metric, "prefetch", None)
         if prefetch is not None:
             prefetch()
@@ -182,7 +237,7 @@ def _group_value(value: object) -> object:
 
 def calculate_metrics(
     battles: pd.DataFrame,
-    metrics: ConfiguredMetrics,
+    metrics: Sequence[ConfiguredMetric],
     *,
     runtime: Mapping[str, object] | None = None,
 ) -> dict[str, dict[str, object]]:
@@ -211,24 +266,46 @@ def calculate_metrics(
             )
             if missing:
                 raise ValueError(f"Missing metric columns: {sorted(missing)}")
-            values = dict(metric.calculate(battles, **kwargs))
         except Exception as exc:
             logger.warning("Skipping metric %r: %s", request.metric, exc)
             calculated[name] = {"error": str(exc)}
             continue
+        try:
+            values = dict(metric.calculate(battles, **kwargs))
+        except Exception as exc:
+            logger.warning("Overall metric %r failed: %s", name, exc)
+            values = {"error": str(exc)}
         if request.breakdown_by:
             groups: dict[str, list[dict[str, object]]] = {}
             for field in request.breakdown_by:
                 try:
-                    groups[field] = [
-                        {
-                            "group": _group_value(key),
-                            "values": metric.calculate(group, **kwargs),
-                        }
-                        for key, group in battles.groupby(
-                            field, sort=False, dropna=False
-                        )
-                    ]
+                    entries = []
+                    references = kwargs.get("reference_battles")
+                    group_references = getattr(metric, "group_references", None)
+                    split_references = references is not None and (
+                        group_references(references, field)
+                        if group_references is not None
+                        else field in references
+                    )
+                    for key, group in battles.groupby(field, sort=False, dropna=False):
+                        group_kwargs = kwargs.copy()
+                        if split_references:
+                            values_by_group = references[field]
+                            mask = (
+                                values_by_group.isna()
+                                if pd.isna(key)
+                                else values_by_group.eq(key)
+                            )
+                            group_kwargs["reference_battles"] = references.loc[mask]
+                        try:
+                            result = metric.calculate(group, **group_kwargs)
+                        except Exception as exc:
+                            label = f"{field}={key!r}"
+                            values.setdefault("breakdown_errors", {})[label] = str(exc)
+                            logger.warning("Skipping %r group %s: %s", name, label, exc)
+                            continue
+                        entries.append({"group": _group_value(key), "values": result})
+                    groups[field] = entries
                 except Exception as exc:
                     values.setdefault("breakdown_errors", {})[field] = str(exc)
                     logger.warning(
@@ -258,7 +335,8 @@ def render_metrics(
     for name, result in results.items():
         if "error" in result:
             sections.append(f"{name}: failed — {result['error']}")
-            continue
+            if "groups" not in result:
+                continue
         try:
             metric_type = configured.get(name)
             if metric_type is None:
@@ -268,11 +346,16 @@ def render_metrics(
             overall = {
                 key: value
                 for key, value in result.items()
-                if key not in ("groups", "breakdown_errors")
+                if key not in ("groups", "breakdown_errors", "error")
             }
-            sections.append(
-                metric_type.render(overall) if overall else f"{name}: unavailable"
-            )
+            if overall:
+                sections.append(metric_type.render(overall))
+            elif "error" not in result and not any(
+                group["values"]
+                for groups in result.get("groups", {}).values()
+                for group in groups
+            ):
+                sections.append(f"{name}: unavailable")
             for field, error in result.get("breakdown_errors", {}).items():
                 sections.append(f"{field}: failed — {error}")
             for field, groups in result.get("groups", {}).items():
