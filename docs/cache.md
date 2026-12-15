@@ -35,7 +35,7 @@ Saved configs include expanded prompt bundles and copies of referenced templates
 | `config.yaml` | Resolved task and experiment settings |
 | `*-annotations.csv` for pairwise/independent runs; `annotations.parquet` for Elo/meta-eval | Judge evidence and parsed annotations |
 | `battles.parquet` in Elo/meta-eval runs | Rows used for scoring |
-| `results-*.json` for pairwise/independent runs | Metric results and report metadata |
+| `results.json` | Scores, report metadata, artifact paths and checksums |
 | `run-metadata.v1.json` | Run metadata and reported inference usage |
 
 Additional report files depend on the workflow. Pairwise `pref` follows the original answer order: `0` favors A, `1` favors B and `0.5` is a tie. `swapped` records reversed judge input. Parsed scores follow the judge's input order. Independent annotations include the answer and parsed result, with a `score` column when the parser returns one.

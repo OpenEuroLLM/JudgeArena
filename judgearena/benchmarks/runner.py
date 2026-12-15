@@ -22,7 +22,7 @@ def run_benchmark(
     output_dir=None,
     **runner_options,
 ) -> object:
-    """Run a task; an explicit output directory returns its report path.
+    """Run a task; an explicit output directory returns its evaluation manifest.
 
     Runner-specific preparation inputs (such as a fixed baseline plan) can be
     supplied by Python callers without changing the task's judging/scoring settings.

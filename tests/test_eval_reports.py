@@ -69,8 +69,8 @@ def test_battlereport_to_dict_arena_shape():
     assert d["schema_version"] == "2"
     assert d["report_type"] == "BattleReport"
     assert d["task"] == "alpaca-eval"
-    assert d["model_A"] == "my-model"
-    assert d["model_B"] == "gpt4"
+    assert d["model_a"] == "my-model"
+    assert d["model_b"] == "gpt4"
     assert d["judge_model"] == "judge"
     assert d["swap_mode"] == "fixed"
     assert d["result_folder"] == "/tmp/run"
@@ -118,8 +118,8 @@ def test_battlereport_to_dict_mtbench_shape():
     d = report.to_dict()
     assert d["schema_version"] == "2"
     assert d["report_type"] == "BattleReport"
-    assert d["model_A"] == "my-model"
-    assert d["model_B"] == "baseline"
+    assert d["model_a"] == "my-model"
+    assert d["model_b"] == "baseline"
     assert d["metrics"] == report.metrics
     assert (
         d["metrics"]["pairwise_win_rate"]["groups"]["category"][0]["group"] == "writing"
@@ -256,6 +256,7 @@ def test_battle_report_save_round_trip(tmp_path):
     loaded = json.loads(path.read_text())
 
     assert loaded == report.to_dict()
+    assert {"model_A", "model_B"}.isdisjoint(loaded)
     assert loaded["schema_version"] == "2"
     assert loaded["report_type"] == "BattleReport"
 

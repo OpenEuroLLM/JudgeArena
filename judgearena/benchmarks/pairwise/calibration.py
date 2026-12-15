@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize_scalar
 
+from judgearena.battles import has_support
 from judgearena.benchmarks.pairwise.judging import judge_comparisons
 from judgearena.log import get_logger
 from judgearena.prompts.parsing import PairScore, score_preference
 from judgearena.prompts.registry import ResolvedJudgePrompt
+from judgearena.tasks.schema import PairwiseJudgeSpec
+
+if TYPE_CHECKING:
+    from judgearena.cache.inference import PreparedModel
+    from judgearena.config import RunConfig
 
 logger = get_logger(__name__)
 
@@ -82,7 +90,7 @@ def calibrate_pairscore_temperature(
     swap_mode: str,
     prompt: ResolvedJudgePrompt,
     truncate_input_chars: int | None,
-    default_temperature: float,
+    default_temperature: float | None,
 ) -> float | None:
     """Sample validated reference comparisons and fit their PairScore temperature."""
     if not isinstance(prompt.parser, PairScore):
@@ -102,6 +110,9 @@ def calibrate_pairscore_temperature(
         n=n_samples,
         random_state=int(rng.integers(0, 2**31)),
     )
+    if int(sample.reference_pref.isin([0.0, 1.0]).sum()) < 10:
+        logger.warning("Fewer than 10 labeled non-ties; keeping default temperature.")
+        return None
     judgments = judge_comparisons(
         judge_chat_model,
         sample,
@@ -147,3 +158,80 @@ def calibrate_pairscore_temperature(
         default_temperature,
     )
     return temperature
+
+
+def calibrated_temperature(
+    cfg: RunConfig,
+    battles: pd.DataFrame,
+    prompt: ResolvedJudgePrompt,
+    model: PreparedModel,
+    *,
+    rng: np.random.Generator | None,
+    default: float | None,
+) -> float | None:
+    """Fit the judge's PairScore scale on supported labeled battles.
+
+    Sampling uses the supplied generator or the run seed. Return the supplied
+    default when the prompt or the available judgments cannot support a fit.
+    """
+    spec = cfg.preference_settings
+    assert isinstance(spec, PairwiseJudgeSpec)
+    labeled = (
+        battles.dropna(subset=["reference_pref"])
+        if "reference_pref" in battles
+        else battles.iloc[:0].assign(reference_pref=None)
+    )
+    fitted = calibrate_pairscore_temperature(
+        labeled.loc[has_support(labeled, spec.calibration_min_battles)],
+        sample_size=spec.calibration_size,
+        rng=rng if rng is not None else np.random.default_rng(cfg.run.seed),
+        judge_chat_model=model,
+        swap_mode=cfg.judge.swap_mode,
+        prompt=prompt,
+        truncate_input_chars=cfg.generation.truncate_judge_input_chars,
+        default_temperature=default,
+    )
+    return default if fitted is None else fitted
+
+
+def freeze_preference_temperature(
+    cfg: RunConfig, battles: pd.DataFrame, *, rng: np.random.Generator | None = None
+) -> RunConfig:
+    """Return the release config with its preference scale fixed for submissions.
+
+    When calibration is enabled, sample from the supplied reference battles
+    using rng or the run seed. An already fixed config is returned as supplied.
+    """
+    protocol = cfg.resolved_protocol
+    assert protocol.runner == "pairwise"
+    if not protocol.judge.calibrate_temperature:
+        return cfg
+    from judgearena.benchmarks.execution import build_judge
+    from judgearena.benchmarks.pairwise.judging import prepare_pairwise_judging
+    from judgearena.evaluate import resolve_run_judge_prompt
+
+    assert cfg.resolved_task is not None
+    prompt = resolve_run_judge_prompt(
+        cfg.resolved_task,
+        cfg.judge,
+        multi_turn=protocol.generation.mode == "multi_turn_chat",
+    )
+    temperature = cfg.preference_temperature
+    if prompt.judging_mode == "pairwise":
+        _, judge_temperature = prepare_pairwise_judging(
+            cfg, prompt, battles, reference_battles=battles
+        )
+        temperature = calibrated_temperature(
+            cfg,
+            battles,
+            prompt,
+            build_judge(cfg, default_temperature=judge_temperature),
+            rng=rng,
+            default=temperature,
+        )
+    values = cfg.model_dump()
+    values["protocol"] = protocol.model_dump()
+    values["protocol"]["judge"].update(
+        calibrate_temperature=False, preference_temperature=temperature
+    )
+    return type(cfg)(**values)

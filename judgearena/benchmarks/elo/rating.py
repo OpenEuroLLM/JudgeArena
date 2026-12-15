@@ -5,10 +5,10 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
-
-from judgearena.battles import hard_preferences, has_support
 
 
 def resample_clusters(clusters, n, rng):
@@ -30,6 +30,12 @@ def fit_bradley_terry(
 ) -> dict[str, float]:
     """Fit Bradley-Terry ratings via weighted logistic regression."""
     df = df.dropna(subset=[pref_col])
+    if baseline_model is not None and not (
+        df.model_a.eq(baseline_model).any() or df.model_b.eq(baseline_model).any()
+    ):
+        raise ValueError(
+            f"Battles lack the configured rating anchor {baseline_model!r}."
+        )
     if df.empty:
         return {}
 
@@ -61,9 +67,25 @@ def fit_bradley_terry(
     model = LogisticRegression(fit_intercept=False, C=1e10, tol=1e-6, max_iter=1000)
     model.fit(design, labels, sample_weight=sample_weights)
     ratings = scale * model.coef_[0] + init_rating
-    if baseline_model is not None and baseline_model in models.index:
+    if baseline_model is not None:
         ratings += baseline_rating - ratings[models[baseline_model]]
     return dict(pd.Series(ratings, index=models.index))
+
+
+def fit_reference_ratings(
+    battles: pd.DataFrame,
+    *,
+    baseline_model: str | None,
+    pref_col: str = "reference_pref",
+) -> dict[str, float]:
+    """Fit the reference scale from the selected hard or soft preferences."""
+    labeled = battles.dropna(subset=[pref_col])
+    if not strongly_connected(labeled, pref_col):
+        raise ValueError(
+            "Reference win graph is disconnected. A finite scale requires a strongly "
+            "connected graph, with a directed path of wins between every pair of models."
+        )
+    return fit_bradley_terry(labeled, pref_col=pref_col, baseline_model=baseline_model)
 
 
 def fit_frozen_rating(
@@ -145,12 +167,55 @@ def fit_frozen_rating(
     }
 
 
-def arena_anchor_battles(
-    df_arena_all: pd.DataFrame, *, min_battles: int = 500
+def strongly_connected(frame: pd.DataFrame, pref_col: str) -> bool:
+    """Check for a directed path of wins between every pair of models."""
+    names = pd.Index(pd.unique(pd.concat([frame.model_a, frame.model_b])))
+    a = names.get_indexer(frame.model_a)
+    b = names.get_indexer(frame.model_b)
+    # Ties and fractional preferences give both models a win edge.
+    a_wins = (frame[pref_col] < 1).to_numpy(dtype=bool, na_value=False)
+    b_wins = (frame[pref_col] > 0).to_numpy(dtype=bool, na_value=False)
+    src = np.r_[a[a_wins], b[b_wins]]
+    dst = np.r_[b[a_wins], a[b_wins]]
+    graph = coo_matrix((np.ones(len(src)), (src, dst)), shape=(len(names), len(names)))
+    return connected_components(graph, connection="strong", return_labels=False) == 1
+
+
+def valid_rating_draw(sample: pd.DataFrame, models: set[str], pref_col: str) -> bool:
+    """Keep the original rating scale and require a finite fit."""
+    return (set(sample.model_a) | set(sample.model_b)) == models and strongly_connected(
+        sample, pref_col
+    )
+
+
+def reference_intervals(
+    scoring: pd.DataFrame,
+    *,
+    baseline: str | None,
+    bootstraps: int,
+    seed: int,
+    group_col: str,
+    pref_col: str = "reference_pref",
 ) -> pd.DataFrame:
-    """Build scoring anchors from selected reference comparisons."""
-    frame = df_arena_all.loc[:, ["model_a", "model_b", "reference_pref"]].copy()
-    frame["pref"] = frame["reference_pref"]
-    frame = frame[has_support(frame, min_battles)]
-    frame["pref_hard"] = hard_preferences(frame["pref"])
-    return frame
+    """Return one row per valid bootstrap fit and one rating column per model.
+
+    Resample whole groups from group_col using model_a, model_b and pref_col.
+    At least 90% of draws must retain a connected graph spanning every model.
+    """
+    models = set(scoring.model_a) | set(scoring.model_b)
+    clusters = list(scoring.groupby(group_col, sort=True).indices.values())
+    scoring = scoring.loc[:, ["model_a", "model_b", pref_col]]
+    rng = np.random.default_rng(seed)
+    samples = []
+    for positions in resample_clusters(clusters, bootstraps, rng):
+        sample = scoring.iloc[positions]
+        if not valid_rating_draw(sample, models, pref_col):
+            continue
+        samples.append(
+            fit_bradley_terry(sample, pref_col=pref_col, baseline_model=baseline)
+        )
+    if len(samples) < bootstraps * 0.9:
+        raise ValueError(
+            "Too many disconnected reference bootstrap replicates; increase graph support"
+        )
+    return pd.DataFrame(samples)
