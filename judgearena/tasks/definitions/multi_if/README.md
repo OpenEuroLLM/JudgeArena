@@ -6,6 +6,6 @@ Set `MULTI_IF_ROOT` to a clean [Multi-IF checkout](https://github.com/facebookre
 judgearena --task multi-if-fr --model.name "$MODEL"
 ```
 
-`multi-if` includes eight languages. `multi-if-eu` selects English, French, Spanish, Italian and Portuguese. Each model answers the same follow-ups using its own history. Keep the full `messages` column for replay.
+`multi-if` includes eight languages. `multi-if-eu` selects English, French, Spanish, Italian and Portuguese. Each model answers the same follow-ups using its own history. JudgeArena saves the full `messages` for replay. It excludes tagged reasoning from each answer before running the official checks. A turn that ends inside a reasoning block with no visible answer fails its constraints.
 
 Each turn reports strict and loose accuracy per prompt and per constraint. `overall` averages those four values. Only conversations reaching a turn count toward its scores. The checker seeds Python per conversation and language detection at 42. The [dataset license](https://huggingface.co/datasets/facebook/Multi-IF) is CC BY-NC 2.0.

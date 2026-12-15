@@ -11,7 +11,7 @@ from judgearena.leaderboard.evaluate import evaluate_release
 from judgearena.leaderboard.release import prepare_release
 from judgearena.leaderboard.settings import LeaderboardSettings
 from judgearena.models import PreparedModel
-from judgearena.tasks.definitions.multi_if.benchmark import TurnAccuracy
+from judgearena.tasks.definitions.multi_if.benchmark import TurnAccuracy, check
 
 
 def test_turn_denominators():
@@ -67,3 +67,26 @@ def test_multi_if_saved_conversations(tmp_path, monkeypatch):
     ]
     assert scores["turn_2"]["overall"] == scores["turn_3"]["overall"] == 1
     assert scores["turn_3"]["prompts"] == 1
+
+
+@pytest.mark.skipif(
+    not os.getenv("MULTI_IF_ROOT"), reason="Requires the official Multi-IF checker"
+)
+def test_checks_final_answer_on_each_turn():
+    rule = {
+        "instruction_id_list": ["keywords:existence"],
+        "kwargs": [{"keywords": ["hello"]}],
+    }
+    replies = ["<think>hello</think>bye", "reasoning</think>hello", "<think>hello"]
+    messages = [
+        {"role": role, "content": text}
+        for reply in replies
+        for role, text in [("user", "Q"), ("assistant", reply)]
+    ]
+    samples = pd.DataFrame(
+        [dict(messages=messages, user_turns=["Q"] * 3, rules=json.dumps([rule] * 3))]
+    )
+    turns = check(samples).iloc[0].details["turns"]
+    for mode in ("strict", "loose"):
+        assert [turn[mode] for turn in turns] == [[False], [True], [False]]
+    assert [m["content"] for m in messages if m["role"] == "assistant"] == replies

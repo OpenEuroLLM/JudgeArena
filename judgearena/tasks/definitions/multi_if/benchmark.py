@@ -8,10 +8,12 @@ import sys
 import pandas as pd
 from huggingface_hub import hf_hub_download
 
+from judgearena.constants import VLLM_REASONING_START_STR
 from judgearena.datasets.data import CompletionData
 from judgearena.datasets.registry import DatasetAdapter
 from judgearena.prompts.parsing import ParsedScore
 from judgearena.tasks.definitions.m_ifeval.benchmark import Accuracy
+from judgearena.utils.text import strip_thinking_tags
 
 REVISION = "1cdb53ed18499ad729e0766e5d3099dd5344406f"
 LANG = dict(
@@ -92,6 +94,13 @@ for key, turns in json.load(sys.stdin):
 """
 
 
+def _final_answer(response: str) -> str:
+    """Ignore reasoning for scoring, including a block cut off by the token limit."""
+    answer = strip_thinking_tags(response)
+    start = answer.lower().find(VLLM_REASONING_START_STR)
+    return answer if start == -1 else answer[:start]
+
+
 def check(samples: pd.DataFrame) -> pd.Series:
     """Match each assistant message with the rules for that user turn."""
     inputs = []
@@ -108,7 +117,7 @@ def check(samples: pd.DataFrame) -> pd.Series:
             (
                 row.Index,
                 [
-                    dict(rule, response=a)
+                    dict(rule, response=_final_answer(a))
                     for rule, a in zip(rules, answers, strict=True)
                 ],
             )
