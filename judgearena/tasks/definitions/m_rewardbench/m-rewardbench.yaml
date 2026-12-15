@@ -25,3 +25,5 @@ protocol:
       - metric: meta_eval_agreement
         parameters: {n_bootstraps: 0, tie_tolerance: 0.01}
         breakdown_by: [lang]
+      - metric: multilingual_consistency
+        parameters: {reference_language: en, tie_tolerance: 0.01}
