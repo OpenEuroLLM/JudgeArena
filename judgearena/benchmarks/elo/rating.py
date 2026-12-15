@@ -30,6 +30,12 @@ def fit_bradley_terry(
 ) -> dict[str, float]:
     """Fit Bradley-Terry ratings via weighted logistic regression."""
     df = df.dropna(subset=[pref_col])
+    if baseline_model is not None and not (
+        df.model_a.eq(baseline_model).any() or df.model_b.eq(baseline_model).any()
+    ):
+        raise ValueError(
+            f"Battles lack the configured rating anchor {baseline_model!r}."
+        )
     if df.empty:
         return {}
 
@@ -61,7 +67,7 @@ def fit_bradley_terry(
     model = LogisticRegression(fit_intercept=False, C=1e10, tol=1e-6, max_iter=1000)
     model.fit(design, labels, sample_weight=sample_weights)
     ratings = scale * model.coef_[0] + init_rating
-    if baseline_model is not None and baseline_model in models.index:
+    if baseline_model is not None:
         ratings += baseline_rating - ratings[models[baseline_model]]
     return dict(pd.Series(ratings, index=models.index))
 
@@ -78,13 +84,6 @@ def fit_reference_ratings(
         raise ValueError(
             "Reference win graph is disconnected. A finite scale requires a strongly "
             "connected graph, with a directed path of wins between every pair of models."
-        )
-    if baseline_model is not None and not (
-        labeled.model_a.eq(baseline_model).any()
-        or labeled.model_b.eq(baseline_model).any()
-    ):
-        raise ValueError(
-            f"Reference battles lack the configured rating anchor {baseline_model!r}."
         )
     return fit_bradley_terry(labeled, pref_col=pref_col, baseline_model=baseline_model)
 
@@ -182,6 +181,13 @@ def strongly_connected(frame: pd.DataFrame, pref_col: str) -> bool:
     return connected_components(graph, connection="strong", return_labels=False) == 1
 
 
+def valid_rating_draw(sample: pd.DataFrame, models: set[str], pref_col: str) -> bool:
+    """Keep the original rating scale and require a finite fit."""
+    return (set(sample.model_a) | set(sample.model_b)) == models and strongly_connected(
+        sample, pref_col
+    )
+
+
 def reference_intervals(
     scoring: pd.DataFrame,
     *,
@@ -203,9 +209,7 @@ def reference_intervals(
     samples = []
     for positions in resample_clusters(clusters, bootstraps, rng):
         sample = scoring.iloc[positions]
-        if (set(sample.model_a) | set(sample.model_b)) != models:
-            continue
-        if not strongly_connected(sample, pref_col):
+        if not valid_rating_draw(sample, models, pref_col):
             continue
         samples.append(
             fit_bradley_terry(sample, pref_col=pref_col, baseline_model=baseline)
