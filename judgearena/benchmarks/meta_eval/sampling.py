@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
 
 import pandas as pd
+
+from judgearena.battles import require_connected_pool
 
 
 class MetaEvalSamplingError(ValueError):
@@ -17,50 +18,6 @@ def count_battles_per_model(df: pd.DataFrame) -> dict[str, int]:
     model_a_counts = df["model_a"].value_counts()
     model_b_counts = df["model_b"].value_counts()
     return model_a_counts.add(model_b_counts, fill_value=0).astype(int).to_dict()
-
-
-def comparison_components(
-    df: pd.DataFrame, models: Iterable[str] | None = None
-) -> list[frozenset[str]]:
-    """Return connected components of the model comparison graph."""
-    model_set = set(models or ())
-    model_set.update(df["model_a"].dropna().astype(str))
-    model_set.update(df["model_b"].dropna().astype(str))
-    adjacency = {model: set() for model in model_set}
-    for model_a, model_b in df[["model_a", "model_b"]].itertuples(
-        index=False, name=None
-    ):
-        model_a, model_b = str(model_a), str(model_b)
-        adjacency[model_a].add(model_b)
-        adjacency[model_b].add(model_a)
-
-    components: list[frozenset[str]] = []
-    unseen = set(adjacency)
-    while unseen:
-        start = min(unseen)
-        stack = [start]
-        component = set()
-        while stack:
-            model = stack.pop()
-            if model in component:
-                continue
-            component.add(model)
-            stack.extend(adjacency[model] - component)
-        unseen -= component
-        components.append(frozenset(component))
-    return components
-
-
-def require_connected_pool(
-    df: pd.DataFrame, models: Iterable[str], *, context: str
-) -> None:
-    """Reject comparison pools whose Bradley-Terry offsets are unidentified."""
-    components = comparison_components(df, models)
-    if len(components) != 1:
-        rendered = [sorted(component) for component in components]
-        raise MetaEvalSamplingError(
-            f"{context} comparison graph is disconnected: {rendered}."
-        )
 
 
 def select_top_models(
@@ -81,7 +38,10 @@ def select_top_models(
             f"Requested {top_models} top models, but only {len(top)} are available."
         )
     df_top = df[df["model_a"].isin(top) & df["model_b"].isin(top)].copy()
-    require_connected_pool(df_top, top, context="Top-model")
+    try:
+        require_connected_pool(df_top, top)
+    except ValueError as exc:
+        raise MetaEvalSamplingError(str(exc)) from exc
     return top, df_top
 
 
