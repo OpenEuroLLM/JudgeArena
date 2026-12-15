@@ -1,0 +1,23 @@
+schema_version: 1
+task_version: 1
+task: helpsteer2
+description: Compare judge helpfulness scores with human ratings on HelpSteer2 validation responses.
+tags: [meta-eval, judge]
+dataset:
+  adapter: helpsteer2
+  sources:
+    ratings:
+      type: huggingface_dataset
+      repo_id: nvidia/HelpSteer2
+      revision: 990b2711a36180dd19d9c94b8627844866f8982a
+      allow_patterns: [validation.jsonl.gz]
+protocol:
+  runner: single_answer
+  evaluate: judge
+  judge:
+    prompt:
+      file: prompts/helpfulness.yaml
+    default_temperature: 0
+  scoring:
+    metrics:
+      - metric: helpfulness_agreement

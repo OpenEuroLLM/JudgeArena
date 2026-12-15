@@ -1,0 +1,12 @@
+judging_mode: single_answer
+parser: json-score
+system: |
+  Rate how well the response helps the user accomplish their request.
+  Use an integer from 0 (unhelpful) through 1 (slightly helpful), 2 (partly helpful),
+  3 (mostly helpful) to 4 (fully helpful). Return only JSON in the form {{"score": 3}}.
+user: |
+  User request:
+  {instruction}
+
+  Response:
+  {completion}
