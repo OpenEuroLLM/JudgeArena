@@ -1,8 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- Configure opponent selection with `protocol.baseline`, filtering and sampling with `run.filters` and `run.sampling`, and Elo with `protocol.scoring.metrics`. These replace the old `elo` and `graph` settings. Use `run.sampling.limit` for the former `generation.n_instructions`.
+### Added
+
+- Create a versioned leaderboard, evaluate checkpoints against the same inputs and judge, and collect their scores with `judgearena leaderboard`.
+- Generate answers with `--stage generate` and judge them later with `--answers`.
+- Run EU-Guard with guard models or rubric-based judges. Use task-local Python checkers for M-IFEval and Multi-IF.
+- Configure structured decision judges and pass model or judge sampling options through `sampling_kwargs`.
+
+### Changed
+
+- Configure opponent selection with `protocol.baseline`. Pairwise evaluation supports multiple baselines and recorded opponents. Choose win rate, joint Elo or frozen Elo through `protocol.scoring.metrics`.
+- WildBench uses the upstream display scale, weighting and judge input limits. Scores from earlier versions are not directly comparable.
+- Multi-IF scores each visible answer and keeps the original conversation for replay.
+
+### Fixed
+
+- Reuse the inference event loop across batches and close it when the worker exits.
+- Reject missing Elo anchors and exclude bootstrap draws that lose models or disconnect the win graph.
+
+### Updating from 0.2.0
+
+- Replace `generation.n_instructions` with `run.sampling.limit`. Move language filters from `elo.languages` to `run.filters.lang`. Supported legacy options still load with a warning.
+- New LMArena tasks default to frozen ratings. Set `fit_mode: joint` in the Bradley–Terry metric parameters to refit all models together.
+- Update report readers to use `task` instead of `arena`, and `model_a` and `model_b` instead of `model_A` and `model_B`.
 
 ## 0.2.0
 
