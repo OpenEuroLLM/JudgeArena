@@ -140,7 +140,11 @@ def _metric_columns(values: dict[str, Any]) -> dict[str, Any]:
     flat = pd.json_normalize(
         {k: v for k, v in values.items() if k not in {"groups", "breakdown_errors"}}
     ).to_dict("records")[0]
-    return {k: v for k, v in flat.items() if not isinstance(v, (dict, list))}
+    return {
+        k: float(v) if v in ("inf", "-inf") else v
+        for k, v in flat.items()
+        if not isinstance(v, (dict, list))
+    }
 
 
 def _metric_scopes(
