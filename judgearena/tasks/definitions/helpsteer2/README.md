@@ -5,3 +5,9 @@
 ```bash
 judgearena --task helpsteer2 --judge.model "$JUDGE" --run.sampling.limit 10
 ```
+
+JudgeArena uses the validation split and scores only helpfulness. The other four attributes do not affect the results.
+
+## References
+
+- Wang et al. (2024). [HelpSteer2](https://arxiv.org/abs/2406.08673) and [HelpSteer2-Preference](https://arxiv.org/abs/2410.01257).
