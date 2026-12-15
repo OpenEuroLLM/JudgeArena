@@ -1,0 +1,14 @@
+# AI Arenaen
+
+[AI Arenaen](https://huggingface.co/datasets/danish-foundation-models/ai-arenaen) records human preferences per turn. Both tasks use the conversation up to the voted reply. Both-good and both-bad votes count as ties. Missing and undecided votes are excluded.
+
+```sh
+judgearena --task elo-ai-arenaen-da --model.name "$MODEL" --judge.model "$JUDGE" --run.sampling.limit 100
+judgearena --task meta-eval-ai-arenaen-da --judge.model "$JUDGE"
+```
+
+The `-da` suffix selects conversations tagged only as Danish. Omit it to include all languages.
+
+Elo replays the original user turns with the candidate's own replies. Follow-ups may refer to a recorded answer the candidate never gave. Use `--run.filters '{"turn":[1]}'` for first turns only. The task keeps opponents with at least 20 comparisons after filtering, fits frozen ratings from the human votes and groups candidate bootstraps by conversation.
+
+Meta-eval compares the judge with human votes on the original replies. It samples at least 15 battles per model among the 20 most frequent models.
