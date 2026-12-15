@@ -180,11 +180,12 @@ class BradleyTerryMetric:
             )
 
         labeled = scoring_battles.dropna(subset=["rating_pref"])
-        if "evaluation_model" in labeled:
-            history = labeled.loc[labeled.evaluation_model.isna()]
-            candidates = scoring_battles.evaluation_model.dropna().unique()
-            if history[["model_a", "model_b"]].isin(candidates).any().any():
-                raise ValueError("The candidate must not already be a reference model.")
+        reference_battles = labeled.loc[is_reference.loc[labeled.index]]
+        reference_models = set(reference_battles.model_a) | set(
+            reference_battles.model_b
+        )
+        if evaluation_model in reference_models:
+            raise ValueError("The candidate must not already be a reference model.")
         if not labeled.empty:
             require_connected_pool(labeled)
         point_ratings = fit_bradley_terry(
@@ -193,15 +194,10 @@ class BradleyTerryMetric:
         if evaluation_model is None:
             return {"ratings": point_ratings}
 
-        reference_battles = scoring_battles.loc[
-            scoring_battles.evaluation_model.isna()
-        ].dropna(subset=["rating_pref"])
         # A joint fit can anchor on the candidate. A reference-only fit cannot.
         fitted_references = {}
         if not reference_battles.empty and (
-            self.baseline_model is None
-            or self.baseline_model
-            in (set(reference_battles.model_a) | set(reference_battles.model_b))
+            self.baseline_model is None or self.baseline_model in reference_models
         ):
             # The candidate can connect otherwise separate reference groups.
             if strongly_connected(reference_battles, "rating_pref"):
