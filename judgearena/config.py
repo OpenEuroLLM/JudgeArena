@@ -315,8 +315,8 @@ class JudgeArgs(BaseModel):
     """Position-bias handling. ``fixed``: a single A-B judge pass. ``both``:
     judge each battle in both orders (A-B and B-A) and combine. ``random``:
     a single pass with the pair order flipped deterministically per
-    instruction (AlpacaEval's scheme). ``provided`` uses the dataset's boolean
-    ``swap_order`` column."""
+    instruction (AlpacaEval's scheme). ``provided`` uses the dataset's
+    ``candidate_slot`` column (``a`` or ``b``)."""
 
     top_logprobs: int | None = None
     """Request the judge's top-N token logprobs (used by logprob-weighted

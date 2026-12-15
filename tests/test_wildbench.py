@@ -254,7 +254,7 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
                 "history": ["", ""],
                 "checklist": ["- Relevant", "- Clear"],
                 "category": ["Reasoning", "Coding"],
-                "swap_order": [True, False],
+                "candidate_slot": ["b", "a"],
             }
         ),
         pd.DataFrame(

@@ -78,7 +78,7 @@ class WildBenchAdapter(DatasetAdapter):
             rows.append(
                 {
                     **record,
-                    "swap_order": rng.random() >= 0.5,
+                    "candidate_slot": "a" if rng.random() < 0.5 else "b",
                     "instruction_index": record["session_id"],
                     "instruction": messages[-1]["content"],
                     "messages": messages,
