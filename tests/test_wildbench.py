@@ -168,9 +168,7 @@ def test_wildbench_composes_saved_or_generated_answers_with_metrics(
     assert annotations.generator_b.eq("reference").all()
     if generate:
         assert json.loads(annotations.messages_a.iloc[0])[-1]["content"] == "42"
-    report = json.loads(
-        next((tmp_path / "results").rglob("results-*.json")).read_text()
-    )
+    report = json.loads(next((tmp_path / "results").rglob("results.json")).read_text())
     # The first seed-42 draw puts the candidate second in the default order.
     expected = ("43", "42") if generate else ("42", "43")
     for slot, answer in zip("AB", expected, strict=True):
@@ -329,7 +327,7 @@ def test_reward_mix_generates_candidate_once_before_expanding_references(
             assert metadata["usage"]["by_stage"]["generation"]["requests"] == 2
             assert metadata["usage"]["by_stage"]["judging"]["requests"] == 6 * passes
             first = annotations
-        report = json.loads(next((tmp_path / run).rglob("results-*.json")).read_text())
+        report = json.loads(next((tmp_path / run).rglob("results.json")).read_text())
         result = report["metrics"]["wildbench_reward_mix"]
         assert result["reward"] == 0
         assert len(result["references"]) == 3

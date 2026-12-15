@@ -294,7 +294,7 @@ def test_prompt_bundle_controls_custom_conversation_judging(
                 "clarity": {"A": 8, "B": 4},
                 "correctness": {"A": 6, "B": 8},
             }
-    results = json.loads(next(tmp_path.rglob("results-*.json")).read_text())
+    results = json.loads(next(tmp_path.rglob("results.json")).read_text())
     assert results["metrics"]["pairwise_win_rate"]["winrate"] == 0.5
     if preset == "fastchat-pairwise":
         assert results["metadata"]["num_inconsistent"] == len(turns)
