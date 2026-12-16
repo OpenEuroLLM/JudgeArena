@@ -1,0 +1,34 @@
+extends: _base.yaml
+task: elo-ai-arenaen
+description: Compare a candidate against recorded opponents on AI Arenaen.
+
+variants:
+  selector: lang
+  values: [da]
+
+dataset:
+  adapter: ai_arenaen
+  fields:
+    id: response_id
+    instruction: full_conversation_a
+  sources:
+    ai_arenaen:
+      type: huggingface_dataset
+      repo_id: danish-foundation-models/ai-arenaen
+      revision: "5ba64e5c5703e7e589c02dab11d01e5aa2c77cc1"
+      allow_patterns: [ai-arenaen.parquet]
+  outcome_preferences: {a_better: 0, b_better: 1, both_good: 0.5, both_bad: 0.5}
+
+sampling:
+  minimum_comparisons: 20
+
+protocol:
+  judge:
+    default_prompt_preset: pairwise-final-turn
+  generation:
+    mode: multi_turn_chat
+  scoring:
+    metrics:
+      - metric: pairwise_win_rate
+      - metric: bradley_terry
+        parameters: {fit_mode: frozen, soft: true, n_bootstraps: 20, bootstrap_group: session}
