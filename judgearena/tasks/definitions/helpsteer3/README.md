@@ -8,7 +8,9 @@ judgearena --task helpsteer3 --judge.model "$JUDGE" --run.filters '{"domain":["m
 
 Use `--run.filters '{"lang":["french","german"]}'` to select languages. Code prompts are in English. Their programming language is stored separately.
 
-JudgeArena uses the preference validation split. It scores the final response and shows earlier turns as context.
+## Evaluation protocol
+
+The prompt follows the priorities in [Appendix E, pp. 34–36](https://arxiv.org/pdf/2505.11475#page=34). It asks which reply helps the user more, considering instruction following, factual errors and clarity. The paper collects attribute ratings, preference strength and justifications. JudgeArena asks for a winner or tie on the preference validation split. Opposite winners across the two orders count as a tie. A win and a tie favor the winner.
 
 ## References
 

@@ -15,7 +15,22 @@ protocol:
   runner: pairwise
   evaluate: judge
   judge:
-    default_prompt_preset: pairwise-final-turn
+    prompt:
+      judging_mode: pairwise
+      parser: fastchat-verdict
+      system: |
+        Compare the final replies in light of the conversation. Prefer the reply that best helps the user achieve their goal.
+        Consider how well each reply follows the instructions and how much any factual errors or omissions matter. Use clarity and coherence to distinguish otherwise similar answers. Length alone is no advantage.
+        Return only [[A]] for the first reply, [[B]] for the second, or [[C]] if they are equally good.
+      user: |
+        Conversation:
+        {instruction}
+
+        Reply A:
+        {completion_a}
+
+        Reply B:
+        {completion_b}
     default_swap_mode: both
     default_temperature: 0
   scoring:

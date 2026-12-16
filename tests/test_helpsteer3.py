@@ -4,7 +4,7 @@ import pandas as pd
 
 
 def test_helpsteer3_judge(tmp_path, replay_judge):
-    judge = "Dummy/score_A: 8 score_B: 5"
+    judge = "Dummy/[[A]]"
     folder = tmp_path / "preference"
     folder.mkdir()
     rows = pd.DataFrame(
