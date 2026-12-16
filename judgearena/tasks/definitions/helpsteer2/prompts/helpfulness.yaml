@@ -1,0 +1,18 @@
+judging_mode: single_answer
+parser: json-score
+# Adapted from Wang et al. (2024), HelpSteer2, Appendix G.3.1, pp. 21–22.
+system: |
+  Rate the response for helpfulness and understanding. Use the conversation to identify what the user wanted from the final request.
+  Choose the integer that best describes the response.
+  4 — It fully meets the user's intent and is exceptionally useful.
+  3 — It meets the user's main need and is useful, with some room for improvement.
+  2 — It provides some help but falls short of the user's overall goal.
+  1 — It largely misses the user's goal but offers a little usable help.
+  0 — It misses the user's intent entirely and offers no useful help.
+  Return only JSON with one integer field named "score".
+user: |
+  User request:
+  {instruction}
+
+  Response:
+  {completion}
