@@ -8,10 +8,11 @@ dataset:
     instruction: conversation_a
     category: lang
 
+sampling: {method: model_quota}
+
 protocol:
-  runner: meta_eval
-  baseline:
-    strategy: none
+  runner: pairwise
+  evaluate: judge
   judge:
     default_prompt_preset: meta-eval-pair-score
     default_swap_mode: fixed

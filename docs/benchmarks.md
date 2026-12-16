@@ -82,16 +82,18 @@ Ratings depend on the reference pool and evaluation settings. Compare runs using
 
 ## Judge meta-evaluation
 
-Meta-evaluation measures how closely a judge agrees with reference labels. The `meta_eval` runner scores existing answer pairs against the supplied `reference_pref`. For binary prompt classification, use `single_answer` with a metric that compares each prediction with its reference label.
+Set `protocol.evaluate: judge` to evaluate a judge on existing examples. Use `single_answer` for prompt classification or response scoring and `pairwise` for preference labels.
 
 ```bash
 uv run judgearena \
   --task meta-eval-lmarena-140k \
   --judge.model OpenRouter/google/gemma-4-31b-it \
-  --meta_eval.languages '["en","de"]' \
-  --meta_eval.top_models 20 \
-  --meta_eval.battles_per_model 50
+  --run.filters '{"lang":["en","de"]}' \
+  --run.sampling.top_models 20 \
+  --run.sampling.battles_per_model 50
 ```
+
+Arena tasks default to `sampling: {method: model_quota}` to keep a connected comparison pool. For agreement on arbitrary answer pairs, select `meta_eval_agreement` and use ordinary sampling. A custom task can set `protocol.limit_by: question_id` so `run.sampling: {method: random, limit: 100}` keeps all translations of the same 100 questions. Without a sampling limit, ordinary sampling uses every labeled pair.
 
 Other packaged tasks are `meta-eval-lmarena-100k` and `meta-eval-comparia`. Their metrics report preference agreement and ranking comparisons. See [task definitions](../judgearena/tasks/README.md) for custom metrics and the reference-label contract.
 

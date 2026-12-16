@@ -130,23 +130,20 @@ def execute_pairwise(
                 "Rendered requests must cover each comparison exactly once."
             )
         metadata = {}
-        if {"model_a", "model_b"} <= set(frame.columns):
-            for row in frame.itertuples():
-                orientation = getattr(row, "cache_orientation", "direct")
-                metadata[str(row.Index)] = {
-                    "instruction_id": str(getattr(row, "instruction_id", row.Index)),
-                    "model_a": row.model_a,
-                    "model_b": row.model_b,
-                    "orientation": ("reversed" if orientation == "direct" else "direct")
-                    if swapped
-                    else orientation,
-                }
+        for row in frame.itertuples():
+            orientation = getattr(row, "cache_orientation", "direct")
+            metadata[str(row.Index)] = {
+                "instruction_id": str(getattr(row, "instruction_id", row.Index)),
+                "model_a": getattr(row, "model_a", None),
+                "model_b": getattr(row, "model_b", None),
+                "orientation": ("reversed" if orientation == "direct" else "direct")
+                if swapped
+                else orientation,
+            }
         results = {}
         for batch in batches:
             requests = [
                 replace(request, cache_metadata=metadata[request.id])
-                if metadata
-                else request
                 for request in batch
             ]
             results.update(
@@ -245,7 +242,7 @@ def answer_samples(instructions: pd.DataFrame, answers: pd.DataFrame) -> pd.Data
     Other overlapping metadata names must be disambiguated by the adapter.
     """
     _require_columns(instructions, {"instruction"}, "Answer samples")
-    _require_columns(answers, {"model", "completion"}, "Answer outputs")
+    _require_columns(answers, {"completion"}, "Answer outputs")
     if (
         instructions.index.isna().any()
         or not instructions.index.is_unique
@@ -259,7 +256,7 @@ def answer_samples(instructions: pd.DataFrame, answers: pd.DataFrame) -> pd.Data
             raise ValueError("Instruction messages overlap with input_messages.")
         context = context.rename(columns={"messages": "input_messages"})
     samples = context.join(answers)
-    if samples[["instruction", "model", "completion"]].isna().any().any():
+    if samples.filter(items=["instruction", "model", "completion"]).isna().any().any():
         raise ValueError(
             "Answer samples contain missing instructions, models or answers."
         )

@@ -117,7 +117,6 @@ class MetaEvalReport(Report):
     task: str
     judge_model: str
     prompt_preset: str
-    languages: list[str]
     top_models: list[str]
     n_sampled_battles: int
     swap_mode: str
@@ -129,7 +128,8 @@ class MetaEvalReport(Report):
         print(f"\n=== Meta-eval: {self.task} ===")
         print(f"Judge: {self.judge_model}")
         print(
-            f"Models: {len(self.top_models)} | Sampled battles: {self.n_sampled_battles} | "
+            (f"Models: {len(self.top_models)} | " if self.top_models else "")
+            + f"Sampled battles: {self.n_sampled_battles} | "
             f"Swap mode: {self.swap_mode}"
         )
         print(render_metrics(self.metrics, metrics))

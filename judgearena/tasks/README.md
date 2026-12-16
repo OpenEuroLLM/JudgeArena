@@ -296,10 +296,7 @@ The candidate must differ from the reference models. A run can override the list
 
 ## Independent evaluation
 
-Use `runner: single_answer` to judge one `completion` per row. Adapters map
-source text to `completion` in `CompletionData.instructions`, with optional
-`instruction` context. Omit `model.name` to judge supplied text without generation.
-Missing required columns raise an error.
+Use `runner: single_answer` to judge each row independently. Set `evaluate: judge` when the dataset supplies the full input. A prompt classifier can read `instruction` alone. A response grader can also read `completion`. The metric compares each prediction with the supplied reference.
 
 With `model.name`, provide `instruction`. The runner loads saved answers or
 generates missing completions. `provided_messages` uses supplied conversation

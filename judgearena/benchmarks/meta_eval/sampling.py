@@ -24,8 +24,9 @@ def select_top_models(
     df: pd.DataFrame, *, top_models: int
 ) -> tuple[list[str], pd.DataFrame]:
     """Pick the most-battled models and require one connected induced pool."""
-    if (df["model_a"] == df["model_b"]).any():
-        raise MetaEvalSamplingError("Meta-evaluation does not allow self-comparisons.")
+    if "model_a" not in df or "model_b" not in df:
+        raise ValueError("Sampling by model requires model_a and model_b.")
+    df = df.loc[df.model_a.ne(df.model_b)]
     battle_counts = count_battles_per_model(df)
     if not battle_counts:
         raise MetaEvalSamplingError("Cannot select top models from an empty dataframe.")

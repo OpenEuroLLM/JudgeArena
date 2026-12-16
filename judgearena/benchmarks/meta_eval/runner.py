@@ -21,25 +21,26 @@ from judgearena.artifacts import (
     write_run_metadata_safely,
 )
 from judgearena.artifacts.run import finish_evaluation
-from judgearena.benchmarks.execution import build_judge
-from judgearena.benchmarks.meta_eval.annotate import (
-    prepare_reference_comparisons,
-    reference_scoring_battles,
-)
+from judgearena.benchmarks.meta_eval.annotate import reference_scoring_battles
 from judgearena.benchmarks.meta_eval.sampling import (
     MetaEvalSamplingError,
     sample_battles_per_model,
     select_top_models,
 )
-from judgearena.benchmarks.pairwise.comparisons import select_reference_battles
-from judgearena.benchmarks.pairwise.judging import prepare_pairwise_judging
+from judgearena.benchmarks.pairwise.comparisons import (
+    prepare_reference_comparisons,
+    select_reference_battles,
+    select_rows,
+)
+from judgearena.benchmarks.pairwise.judging import judge_configured_comparisons
 from judgearena.benchmarks.scoring import build_metrics, calculate_metrics
 from judgearena.datasets import load_task_data, resolve_dataset_filters
 from judgearena.datasets.data import CompletionData, PreferenceData
 from judgearena.evaluate import resolve_run_judge_prompt
 from judgearena.log import get_logger
 from judgearena.reports import MetaEvalReport
-from judgearena.tasks.schema import MetaEvalProtocol, ResolvedTaskSpec
+from judgearena.tasks.schema import PairwiseJudgeSpec, ResolvedTaskSpec
+from judgearena.tasks.schema.sampling import ModelQuota
 
 if TYPE_CHECKING:
     from judgearena.config import RunConfig
@@ -47,24 +48,18 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _prepare_reference_battles(data: CompletionData, *, task: str) -> pd.DataFrame:
+def _prepare_reference_battles(data: CompletionData) -> pd.DataFrame:
     """Select reference comparisons and retain physical battle identities."""
     if not isinstance(data, PreferenceData):
         raise MetaEvalSamplingError(
             "Meta-evaluation requires PreferenceData with reference preferences."
         )
-    battles = select_reference_battles(data.battles)
-    battles = battles.loc[battles["model_a"] != battles["model_b"]]
-    if battles.empty:
-        raise MetaEvalSamplingError(
-            f"Task {task!r} has no selected battles between different models."
-        )
-    return battles.reset_index(drop=True)
+    return select_reference_battles(data.battles).reset_index(drop=True)
 
 
 @dataclass
 class PreparedMetaEval:
-    """Reference models and language filters, their scoring pool, and rows to judge.
+    """The reference pool, rows to judge and optional model identities.
 
     Each sample row is identified by battle_id in reference_pool. Sample order
     fixes the order in which a judge receives the comparisons.
@@ -73,7 +68,6 @@ class PreparedMetaEval:
     models: list[str]
     reference_pool: pd.DataFrame
     sample: pd.DataFrame
-    languages: list[str]
 
     def save(self, directory: Path) -> None:
         """Write the reference pool and ordered selection into an existing directory."""
@@ -81,7 +75,6 @@ class PreparedMetaEval:
         # Ranking metrics use the whole pool; the judge sees only these ordered IDs.
         selection = dict(
             models=self.models,
-            languages=self.languages,
             battle_ids=self.sample.battle_id.astype(str).tolist(),
         )
         (directory / filenames.SELECTION).write_text(json.dumps(selection) + "\n")
@@ -96,41 +89,37 @@ class PreparedMetaEval:
             selection["models"],
             pool,
             sample.reset_index(drop=True),
-            selection["languages"],
         )
 
 
 def prepare_meta_eval(
     cfg: RunConfig, data: CompletionData | None = None
 ) -> PreparedMetaEval:
-    """Filter supplied or task-loaded battles using the run's meta-evaluation settings.
-
-    Return the top models' reference pool and a seeded sample to send to the judge.
-    """
+    """Select labeled pairs for judging and keep the reference pool for scoring."""
     task = cfg.resolved_task
     assert task is not None
-    if not isinstance(task.spec.protocol, MetaEvalProtocol) or cfg.meta_eval is None:
-        raise ValueError(f"Task {cfg.task!r} requires meta-eval settings.")
-    if task.spec.protocol.judge.minimum_score_by:
-        raise ValueError(
-            "Meta-evaluation requires outcomes for the original reference comparisons; "
-            "minimum_score_by discards their reference labels."
-        )
-    filters = resolve_dataset_filters(
-        task,
-        cfg.run.filters,
-        {"lang": cfg.meta_eval.languages} if cfg.meta_eval.languages else {},
-    )
+    if not task.spec.judges_pairs:
+        raise ValueError(f"Task {cfg.task!r} requires pairwise judge evaluation.")
+    filters = resolve_dataset_filters(task, cfg.run.filters)
     data = (data if data is not None else load_task_data(task)).select(filters)
-    battles = _prepare_reference_battles(data, task=cfg.task)
-    models, pool = select_top_models(battles, top_models=cfg.meta_eval.top_models)
-    sample = sample_battles_per_model(
-        pool,
-        models,
-        battles_per_model=cfg.meta_eval.battles_per_model,
-        seed=cfg.run.seed,
-    )
-    return PreparedMetaEval(models, pool, sample, filters.get("lang", []))
+    pool = _prepare_reference_battles(data)
+    sampling = cfg.run.sampling
+    if isinstance(sampling, ModelQuota):
+        models, pool = select_top_models(pool, top_models=sampling.top_models)
+        sample = sample_battles_per_model(
+            pool,
+            models,
+            battles_per_model=sampling.battles_per_model,
+            seed=cfg.run.seed,
+        )
+    else:
+        models = (
+            sorted(set(pool.model_a) | set(pool.model_b)) if "model_a" in pool else []
+        )
+        sample = select_rows(
+            pool, sampling, seed=cfg.run.seed, limit_by=task.spec.protocol.limit_by
+        )
+    return PreparedMetaEval(models, pool, sample)
 
 
 def save_meta_inputs(
@@ -184,13 +173,11 @@ def run_meta_eval(
     run_started_at = datetime.now(UTC)
     if prepared is None:
         prepared = prepare_meta_eval(cfg, data)
-    assert isinstance(protocol, MetaEvalProtocol)
+    assert isinstance(protocol.judge, PairwiseJudgeSpec)
     sample = prepared.sample
     metrics = build_metrics(protocol.scoring.metrics)
     resolved_prompt = resolve_run_judge_prompt(cfg.resolved_task, cfg.judge)
-    logger.info(
-        "Sampled %d battles among the top %d models.", len(sample), len(prepared.models)
-    )
+    logger.info("Selected %d reference comparisons.", len(sample))
     timestamp = run_started_at.strftime("%Y%m%d_%H%M%S")
     result_name = (
         f"{safe_filename(cfg.task)}-{safe_filename(cfg.judge.model)}-"
@@ -202,17 +189,12 @@ def run_meta_eval(
         if output_dir is not None
         else Path(cfg.run.result_folder) / result_name,
     )
-    write_annotations(sample, result_dir / "sample.parquet")
+    write_annotations(sample, result_dir / filenames.SAMPLE)
 
     comparisons = prepare_reference_comparisons(sample, turns=protocol.judge.turns)
-    judge_comparisons, default_temperature = prepare_pairwise_judging(
-        cfg,
-        resolved_prompt,
-        comparisons,
-        available_columns=comparisons.columns,
+    annotations, outcomes, judgment_metadata = judge_configured_comparisons(
+        cfg, comparisons, resolved_prompt
     )
-    judge = build_judge(cfg, default_temperature=default_temperature)
-    annotations, outcomes, judgment_metadata = judge_comparisons(judge, comparisons)
     annotations_path = result_dir / filenames.ANNOTATIONS
     battles_path = result_dir / filenames.BATTLES
     write_annotations(annotations, annotations_path)
@@ -227,7 +209,6 @@ def run_meta_eval(
         task=cfg.task,
         judge_model=cfg.judge.model,
         prompt_preset=resolved_prompt.preset_name,
-        languages=prepared.languages,
         top_models=prepared.models,
         n_sampled_battles=len(sample),
         swap_mode=cfg.judge.swap_mode,

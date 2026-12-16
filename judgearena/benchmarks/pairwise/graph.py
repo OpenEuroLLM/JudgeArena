@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 def validate_graph_task(protocol):
     """Graph preparation supplies opponents rather than a task baseline."""
-    if protocol.runner != "pairwise":
+    if protocol.runner != "pairwise" or protocol.evaluate != "model":
         raise ValueError(
             "Graph releases require a task that can generate and compare answers"
         )
@@ -146,6 +146,8 @@ def recorded_battles(data: CompletionData, *, minimum: int = 1) -> pd.DataFrame:
     if not isinstance(data, PreferenceData):
         raise ValueError("Recorded opponents require PreferenceData")
     battles = data.battles
+    if "model_a" not in battles or "model_b" not in battles:
+        raise ValueError("Sampling by model requires model_a and model_b.")
     valid = battles.model_a.ne(battles.model_b)
     for column in ("instruction", "model_a", "model_b", "completion_a", "completion_b"):
         valid &= battles[column].map(lambda x: isinstance(x, str) and bool(x.strip()))

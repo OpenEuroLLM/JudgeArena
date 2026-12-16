@@ -1,6 +1,6 @@
 # Versioned leaderboards
 
-A release saves the inputs selected by the task and its scoring settings. For answer evaluation it also fixes the judge and any opposing answers. For meta-evaluation it fixes the labeled battles and evaluates each submitted model as the judge. You can vary the candidate's generation settings, including temperature. Create a new release version when you change the benchmark.
+A release saves the inputs selected by the task and its scoring settings. For answer evaluation it also fixes the judge and any opposing answers. For judge evaluation it fixes the labeled examples and uses each submitted model as the judge. You can vary the candidate's generation settings, including temperature. Create a new release version when you change the benchmark.
 
 ## Create a release
 
@@ -41,7 +41,7 @@ judgearena leaderboard add --leaderboard "$release" \
 
 To generate on one machine and judge later, run `evaluate` with `--stage generate`. Keep the generation directory together. You can also reuse a completed submission directory from the same release. A standalone answers file has no release identity. On the judging machine, pass `--answers path/to/generation/answers.parquet` to `evaluate` with the same model name. Candidate sampling and engine settings are only needed when generating answers. Both stages use the [standard inference cache](cache.md).
 
-For a meta-evaluation task such as `meta-eval-comparia`, use its ordinary `meta_eval.top_models` and `meta_eval.battles_per_model` settings at creation. Submit each judge with the same `--model.name` command above. No candidate answer generation is needed.
+For a meta-evaluation task such as `meta-eval-comparia`, use its ordinary `run.sampling.top_models` and `run.sampling.battles_per_model` settings at creation. Submit each judge with the same `--model.name` command above. No candidate answer generation is needed.
 
 ## Read results
 

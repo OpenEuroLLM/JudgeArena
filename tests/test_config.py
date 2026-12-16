@@ -693,7 +693,7 @@ def test_build_run_config_elo_defaults():
     [
         ({"model": {"name": "Dummy/m"}}, "model.name"),
         ({"judge": {"model": "Dummy/j", "swap_mode": "random"}}, "random"),
-        ({"run": {"sampling": {"limit": 2}}}, "meta_eval.battles_per_model"),
+        ({"run": {"sampling": {"limit": 2}}}, "limit"),
     ],
 )
 def test_meta_eval_config_rejects_invalid_runtime_settings(update, message):
@@ -703,11 +703,52 @@ def test_meta_eval_config_rejects_invalid_runtime_settings(update, message):
         )
 
 
-def test_meta_eval_block_is_rejected_for_non_meta_task():
-    data = _base_generate()
-    data["meta_eval"] = {"top_models": 4}
+def test_meta_eval_quota_follows_task_unless_overridden():
+    comparia = get_packaged_task("meta-eval-comparia")
+    quota = comparia.spec.sampling.model_copy(
+        update={"top_models": 6, "battles_per_model": 15}
+    )
+    custom = replace(
+        comparia, spec=comparia.spec.model_copy(update={"sampling": quota})
+    )
+    cfg = RunConfig(task=custom.task, resolved_task=custom, judge={"model": "Dummy/j"})
+    assert cfg.run.sampling.battles_per_model == 15
+    assert cfg.for_task(comparia).run.sampling.battles_per_model == 50
+    assert cfg.run.sampling.top_models == 6
+    cfg.run.sampling.battles_per_model = 10
+    cfg.run.sampling.top_models = 4
+    rebound = cfg.for_task(comparia)
+    assert rebound.run.sampling.battles_per_model == 10
+    assert rebound.run.sampling.top_models == 4
 
-    with pytest.raises(ValidationError, match="only valid for meta-evaluation"):
+
+def test_meta_eval_sampling_cli_overrides_partial_yaml(tmp_path):
+    path = tmp_path / "run.yaml"
+    path.write_text(
+        "task: meta-eval-comparia\nrun:\n  sampling: {top_models: 4}\n  filters: {lang: [en]}\n"
+    )
+    args = ["--config", str(path), "--judge.model", "Dummy/j"]
+    cfg = build_run_config(
+        [
+            *args,
+            "--run.sampling.method",
+            "model_quota",
+            "--run.sampling.battles_per_model",
+            "12",
+        ]
+    )
+    assert cfg.run.filters == {"lang": ["en"]}
+    assert (cfg.run.sampling.top_models, cfg.run.sampling.battles_per_model) == (4, 12)
+    cfg = build_run_config(
+        [*args, "--run.sampling.method", "random", "--run.sampling.limit", "3"]
+    )
+    assert cfg.run.sampling == config_module.SamplingArgs(method="random", limit=3)
+
+
+def test_model_quota_requires_reference_comparisons():
+    data = _base_generate()
+    data["run"] = {"sampling": {"method": "model_quota"}}
+    with pytest.raises(ValidationError, match="model_quota requires"):
         RunConfig(**data)
 
 

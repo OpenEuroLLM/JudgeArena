@@ -86,10 +86,11 @@ def prepare_independent_judge(cfg, data, instructions):
     prompt = resolve_run_judge_prompt(
         cfg.resolved_task,
         cfg.judge,
-        multi_turn=cfg.resolved_task.spec.protocol.generation.mode == "multi_turn_chat",
+        multi_turn=getattr(cfg.resolved_protocol.generation, "mode", None)
+        == "multi_turn_chat",
     )
     columns = set(instructions)
-    if cfg.model.name is not None:
+    if cfg.resolved_protocol.evaluate == "model":
         columns.update(
             _answer_columns(data, cfg.resolved_task.spec.protocol.generation.mode)
         )
@@ -145,7 +146,7 @@ def run_evaluation(
             raise ValueError("Prepared inputs already specify the opponents")
         selected = prepared
     instructions_df = selected.instructions
-    if cfg.model.name is None:
+    if cfg.model.name is None and cfg.resolved_protocol.evaluate == "model":
         _require_columns(instructions_df, {"completion"}, "Independent judging")
     baseline_plan = selected.baseline_plan
     opponent_panel = (
@@ -293,6 +294,8 @@ def run_evaluation(
         )
     # Keep the judgments available if reference annotation or scoring fails.
     annotations = annotations.assign(judge=cfg.judge_name)
+    if cfg.resolved_protocol.evaluate == "judge":
+        annotations["evaluated_model"] = cfg.judge_name
     write_annotation_csv(
         annotations, res_folder, prefix=name if output_dir is None else None
     )
@@ -313,7 +316,9 @@ def run_evaluation(
     reference_battles = selected.history
     if battles is not None:
         reference_battles, reference_annotations, reference_outcomes = (
-            prepare_recorded_references(cfg, battles, model=judge_chat_model)
+            prepare_recorded_references(
+                cfg, battles, model=judge_chat_model, prompt=resolved_prompt
+            )
         )
     reference_rows = (
         scoring_reference_rows(reference_battles)
@@ -447,23 +452,18 @@ def _save_evaluation(
         results=report.model_dump(exclude={"metrics"}, exclude_none=True),
         input_payloads={
             "instruction_index": eval_instruction_index,
-            **(
-                {"instructions": evaluated["instruction"].tolist()}
-                if "instruction" in evaluated
-                else {}
-            ),
-            **(
-                {"completions": evaluated["completion"].tolist()}
-                if independent
-                else {
-                    "completions_A": evaluated["completion_a"].tolist(),
-                    "completions_B": evaluated["completion_b"].tolist(),
-                    "baseline_model_B": evaluated["model_b"].tolist(),
-                }
-            ),
             **{
-                column: evaluated[column].tolist()
-                for column in ("messages", "messages_a", "messages_b")
+                name: evaluated[column].tolist()
+                for column, name in {
+                    "instruction": "instructions",
+                    "completion": "completions",
+                    "completion_a": "completions_A",
+                    "completion_b": "completions_B",
+                    "model_b": "baseline_model_B",
+                    "messages": "messages",
+                    "messages_a": "messages_a",
+                    "messages_b": "messages_b",
+                }.items()
                 if column in evaluated
             },
         },
@@ -509,6 +509,8 @@ def _save_evaluation(
     return finish_evaluation(
         res_folder,
         report,
-        model=cfg.model.name,
+        model=cfg.judge_name
+        if cfg.resolved_protocol.evaluate == "judge"
+        else cfg.model.name,
         artifacts=artifacts,
     )

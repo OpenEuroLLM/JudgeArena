@@ -29,3 +29,15 @@ class SamplingArgs(BaseModel):
                 "Random sampling requires a limit and does not accept per_group."
             )
         return self
+
+
+class ModelQuota(BaseModel):
+    """Sample a connected panel with a minimum number of votes per model."""
+
+    model_config = ConfigDict(extra="forbid")
+    method: Literal["model_quota"]
+    top_models: int = Field(default=20, ge=2)
+    battles_per_model: int = Field(default=50, gt=0)
+
+
+SamplingSpec = SamplingArgs | ModelQuota

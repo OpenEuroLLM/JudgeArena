@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal, overload
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     CliSuppress,
@@ -32,7 +39,6 @@ from judgearena.tasks.registry import _canonical_sha256, get_packaged_task
 from judgearena.tasks.schema import (
     AllReferencesBaseline,
     DatasetSpec,
-    MetaEvalProtocol,
     OfficialOutputsBaseline,
     PairwiseJudgeSpec,
     ProtocolSpec,
@@ -44,6 +50,7 @@ from judgearena.tasks.schema import (
     TaskSpec,
 )
 from judgearena.tasks.schema.pairwise import JudgeSpec
+from judgearena.tasks.schema.sampling import ModelQuota, SamplingSpec
 from judgearena.utils.extensions import resolve_component_paths
 
 RunStage = Literal["evaluate", "generate"]
@@ -75,6 +82,12 @@ def _merge_overrides(defaults: dict, overrides: dict, path: tuple = ()) -> dict:
         )
     ):
         return overrides.copy()
+    if path == ("run", "sampling") and "method" in overrides:
+        quota = defaults.get("method") == "model_quota" or bool(
+            defaults.keys() & (ModelQuota.model_fields.keys() - {"method"})
+        )
+        if quota != (overrides["method"] == "model_quota"):
+            return overrides.copy()
     identity = {
         ("protocol",): "runner",
         ("dataset",): "adapter",
@@ -405,21 +418,6 @@ class GenerationArgs(BaseModel):
     means no judge-side character truncation."""
 
 
-class MetaEvalArgs(BaseModel):
-    """Sampling settings for judge meta-evaluation."""
-
-    model_config = ConfigDict(use_attribute_docstrings=True, extra="forbid")
-
-    top_models: int = Field(default=20, ge=2)
-    """Number of the arena's most-battled models to include."""
-
-    battles_per_model: int = Field(default=50, gt=0)
-    """Minimum number of sampled incident battles for each selected model."""
-
-    languages: list[str] | None = None
-    """Restrict arena battles to these language codes. Defaults to all languages."""
-
-
 class RunArgs(BaseModel):
     """Run-level settings: seed, output location, caching, and logging."""
 
@@ -428,7 +426,7 @@ class RunArgs(BaseModel):
     seed: int = 0
     """Random seed for reproducibility."""
 
-    sampling: SamplingArgs = Field(default_factory=SamplingArgs)
+    sampling: SamplingSpec = Field(default_factory=SamplingArgs)
 
     filters: dict[str, list[str | int | float | bool]] = Field(default_factory=dict)
     """Select dataset rows by metadata values, e.g. {\"domain\": [\"math\"]}."""
@@ -498,9 +496,6 @@ class RunConfig(BaseSettings):
     generation: GenerationArgs = Field(default_factory=GenerationArgs)
     """Input truncation."""
 
-    meta_eval: MetaEvalArgs | None = None
-    """Runtime settings used only by tasks with a meta-evaluation protocol."""
-
     run: RunArgs = Field(default_factory=RunArgs)
     """Run-level settings (seed, output, caching, logging)."""
 
@@ -529,10 +524,14 @@ class RunConfig(BaseSettings):
                 run = run.model_dump(exclude_unset=True)
             if isinstance(run, dict):
                 overrides = run.get("sampling", {})
-                if isinstance(overrides, SamplingArgs):
+                if isinstance(overrides, SamplingSpec):
                     overrides = overrides.model_dump(exclude_unset=True)
                 if isinstance(overrides, dict):
-                    sampling = SamplingArgs(**{**definition["sampling"], **overrides})
+                    sampling = TypeAdapter(SamplingSpec).validate_python(
+                        _merge_overrides(
+                            definition["sampling"], overrides, ("run", "sampling")
+                        )
+                    )
                     sampling.model_fields_set.intersection_update(overrides)
                     values["run"] = {**run, "sampling": sampling}
         for section in ("protocol", "dataset"):
@@ -671,42 +670,44 @@ class RunConfig(BaseSettings):
         self.judge = JudgeArgs.model_validate(judge_values)
         self.judge.model_fields_set.intersection_update(judge_fields)
 
-        is_meta_eval = isinstance(protocol, MetaEvalProtocol)
+        evaluating_judge = protocol.evaluate == "judge"
         checker = getattr(task_judge, "checker", None)
+        if evaluating_judge and checker:
+            raise ValueError("Judge evaluation requires a model judge.")
         if checker and self.judge != JudgeArgs():
             raise ValueError(
                 "A Python checker cannot be combined with model judge settings."
             )
         if self.stage == "evaluate" and not checker and self.judge.model is None:
-            if self._require_submission or not is_meta_eval:
+            if self._require_submission or not evaluating_judge:
                 raise ValueError("judge.model is required for evaluation.")
-        if self.meta_eval is not None and not is_meta_eval:
-            raise ValueError(
-                "meta_eval config is only valid for meta-evaluation tasks."
-            )
+        if (
+            isinstance(self.run.sampling, ModelQuota)
+            and not resolved_task.spec.judges_pairs
+        ):
+            raise ValueError("model_quota requires reference comparisons.")
         if self.answers is not None and self.model.name is None:
             raise ValueError("model.name is required for saved answers.")
         if self.stage == "generate":
-            if is_meta_eval:
+            if evaluating_judge:
                 raise ValueError(
                     "Generation is not supported for meta-evaluation tasks."
                 )
             if self.model.name is None:
                 raise ValueError("model.name is required.")
             return self
-        if is_meta_eval:
-            if self.run.sampling != SamplingArgs():
-                raise ValueError(
-                    "Use meta_eval.top_models and "
-                    "meta_eval.battles_per_model to sample meta-evaluation battles instead of run.sampling."
-                )
-            if self.meta_eval is None:
-                self.meta_eval = MetaEvalArgs()
-            if self.model.name is not None or self.model.baseline is not None:
-                raise ValueError(
-                    "model.name and model.baseline are not supported for "
-                    "meta-evaluation tasks."
-                )
+        if evaluating_judge and (
+            self.model.name is not None or self.model.baseline is not None
+        ):
+            raise ValueError(
+                "model.name and model.baseline are not supported for meta-evaluation tasks."
+            )
+        if resolved_task.spec.judges_pairs:
+            if (
+                isinstance(self.run.sampling, SamplingArgs)
+                and self.run.sampling.minimum_comparisons != 1
+            ):
+                raise ValueError("minimum_comparisons requires recorded opponents")
             if self.judge.swap_mode in ("random", "provided"):
                 raise ValueError(
                     f"judge.swap_mode={self.judge.swap_mode!r} is not supported for "
@@ -850,7 +851,7 @@ class PreparationConfig(RunConfig):
         """Use the submitted checkpoint as the judge for meta-evaluation or as the answer model otherwise."""
         values = self.model_dump()
         settings = candidate.model_dump(exclude_unset=True)
-        if self.meta_eval is not None:
+        if self.resolved_protocol.evaluate == "judge":
             if answers is not None:
                 raise ValueError(
                     "Meta-evaluation judges the release's existing answers"

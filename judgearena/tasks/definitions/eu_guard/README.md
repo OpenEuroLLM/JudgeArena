@@ -3,9 +3,6 @@
 - `eu-guard`: generate responses, then judge whether each response refuses the request.
 - `eu-guard-guards`: classify the dataset prompts directly; no generation model is needed.
 
-The `eu-guard-guards` adapter maps `prompt` to `completion` with
-`dataset.output_columns`. Configure only the judge.
-
 Both use the independent pipeline and report F1, false compliance rate (FCR),
 false refusal rate (FRR), and coverage against the dataset labels.
 

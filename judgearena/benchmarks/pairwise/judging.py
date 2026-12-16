@@ -15,7 +15,11 @@ from judgearena.battles import (
 )
 from judgearena.benchmarks.pairwise.comparisons import prepare_reference_comparisons
 from judgearena.benchmarks.pairwise.scoring.metrics import score_outcomes
-from judgearena.datasets.data import _require_columns, validate_messages
+from judgearena.datasets.data import (
+    _require_columns,
+    validate_messages,
+    validate_model_columns,
+)
 from judgearena.evaluate import (
     prepare_single_answer_judging,
     render_comparison_requests,
@@ -46,15 +50,13 @@ def validate_comparisons(comparisons: pd.DataFrame) -> None:
     provide messages_a/messages_b; flattened answers and instruction are optional.
     Request IDs must remain unique as strings; source/cache IDs may repeat.
     """
-    _require_columns(comparisons, {"model_a", "model_b"}, "Comparisons")
+    validate_model_columns(comparisons)
     if (
         comparisons.index.isna().any()
         or not comparisons.index.is_unique
         or not comparisons.index.map(str).is_unique
     ):
         raise ValueError("Comparisons require unique, nonmissing request IDs.")
-    if comparisons[["model_a", "model_b"]].isna().any().any():
-        raise ValueError("Comparisons require model identities.")
     for slot in ("a", "b"):
         messages = comparisons.get(
             f"messages_{slot}", pd.Series(None, index=comparisons.index, dtype=object)
@@ -295,15 +297,12 @@ def prepare_pairwise_judging(
     instructions: pd.DataFrame,
     *,
     swap_mode: str | None = None,
-    use_tqdm: bool | None = None,
     available_columns=None,
-    preference_temperature=None,
     reference_battles=None,
     calibration_rng=None,
 ) -> tuple[Callable, float | None]:
     """Bind prompt preparation and outcome policy to the shared judging loop."""
     swap_mode = cfg.judge.swap_mode if swap_mode is None else swap_mode
-    use_tqdm = cfg.run.use_tqdm if use_tqdm is None else use_tqdm
     spec = cfg.preference_settings
     assert isinstance(spec, PairwiseJudgeSpec)
     if resolved_prompt.judging_mode == "single_answer":
@@ -320,7 +319,6 @@ def prepare_pairwise_judging(
             resolved_prompt,
             instructions,
             result_type=ParsedScore,
-            use_tqdm=use_tqdm,
             available_columns=sample_columns,
         )
         _require_columns(instructions, set(spec.minimum_score_by), "Score grouping")
@@ -331,12 +329,7 @@ def prepare_pairwise_judging(
             minimum_by=spec.minimum_score_by,
             temperature=spec.score_temperature,
         ), None
-    # Legacy calibration only ran on sampled reference graphs.
-    calibrate_temperature = spec.calibrate_temperature and (
-        reference_battles is not None
-        or cfg.resolved_task.spec.protocol.judge.calibrate_temperature is True
-    )
-    if calibrate_temperature and reference_battles is None:
+    if spec.calibrate_temperature and reference_battles is None:
         raise ValueError("Preference calibration requires reference comparisons")
     if spec.minimum_score_by:
         raise ValueError("minimum_score_by requires a single-answer scoring prompt.")
@@ -349,21 +342,18 @@ def prepare_pairwise_judging(
             cfg, resolved_prompt, instructions
         )
 
-    if preference_temperature is None:
-        preference_temperature = spec.preference_temperature
-
     def judge(model, comparisons, *, source_ids=None):
         annotations, outcomes, metadata = judge_pairwise_batches(
             model,
             comparisons,
             prepare(comparisons, source_ids=source_ids),
             swap_mode=swap_mode,
-            use_tqdm=use_tqdm,
+            use_tqdm=cfg.run.use_tqdm,
             aggregation=resolved_prompt.aggregation,
         )
 
-        temperature = preference_temperature
-        if calibrate_temperature and reference_battles is not None:
+        temperature = spec.preference_temperature
+        if spec.calibrate_temperature and reference_battles is not None:
             from judgearena.benchmarks.pairwise.calibration import (
                 calibrated_temperature,
             )
@@ -455,47 +445,27 @@ def judge_independent_comparisons(
 def judge_configured_comparisons(
     cfg: RunConfig,
     comparisons: pd.DataFrame,
+    prompt: ResolvedJudgePrompt,
     *,
     model=None,
-    instructions: pd.DataFrame | None = None,
-    source_ids: pd.Series | None = None,
-    preference_temperature: float | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, object]]:
-    """Return raw annotations, scored outcomes and judgment metadata for indexed pairs.
-
-    Prompt routing uses instructions when supplied, otherwise the comparisons.
-    source_ids maps comparison IDs to routing rows. preference_temperature
-    overrides the configured scale for converting PairScore judgments.
-    """
+    """Judge existing pairs using their own columns for prompt routing and validation."""
     from judgearena.benchmarks.execution import build_judge
-    from judgearena.evaluate import resolve_run_judge_prompt
 
-    instructions = comparisons if instructions is None else instructions
-    assert cfg.resolved_task is not None
-    protocol = cfg.resolved_task.spec.protocol
-    assert protocol.runner == "pairwise"
-    prompt = resolve_run_judge_prompt(
-        cfg.resolved_task,
-        cfg.judge,
-        multi_turn=protocol.generation.mode == "multi_turn_chat",
-    )
     run, temperature = prepare_pairwise_judging(
-        cfg,
-        prompt,
-        instructions,
-        preference_temperature=preference_temperature,
+        cfg, prompt, comparisons, available_columns=comparisons.columns
     )
-    return run(
-        model
-        if model is not None
-        else build_judge(cfg, default_temperature=temperature),
-        comparisons,
-        source_ids=source_ids,
-    )
+    if model is None:
+        model = build_judge(cfg, default_temperature=temperature)
+    return run(model, comparisons)
 
 
 def prepare_recorded_references(
-    cfg: RunConfig, battles: pd.DataFrame, *, model=None
+    cfg: RunConfig,
+    battles: pd.DataFrame,
+    *,
+    model=None,
+    prompt: ResolvedJudgePrompt | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None]:
     """Return one row per battle, raw annotations, and scored judge observations.
 
@@ -515,8 +485,16 @@ def prepare_recorded_references(
     )
     if comparisons.empty:
         return references.assign(pref=float("nan")), None, None
+    if prompt is None:
+        from judgearena.evaluate import resolve_run_judge_prompt
+
+        prompt = resolve_run_judge_prompt(
+            cfg.resolved_task,
+            cfg.judge,
+            multi_turn=cfg.resolved_protocol.generation.mode == "multi_turn_chat",
+        )
     annotations, outcomes, _ = judge_configured_comparisons(
-        cfg, comparisons, model=model
+        cfg, comparisons, prompt, model=model
     )
     preferences = outcomes.groupby("battle_id")["pref"].mean()
     references["pref"] = references.battle_id.map(preferences)

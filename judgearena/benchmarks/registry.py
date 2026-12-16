@@ -57,8 +57,8 @@ class ResolvedBenchmark:
     task: ResolvedTaskSpec
 
 
-def benchmark_adapters() -> tuple[BenchmarkAdapter, ...]:
-    """Return registered benchmark implementations."""
+def resolve_benchmark(task: str | ResolvedTaskSpec) -> ResolvedBenchmark:
+    """Select the runner declared by a resolved task or packaged task name."""
     from judgearena.artifacts.prepared import prepare_answer_inputs, read_answer_inputs
     from judgearena.benchmarks.evaluation import run_evaluation
     from judgearena.benchmarks.meta_eval.runner import (
@@ -67,33 +67,16 @@ def benchmark_adapters() -> tuple[BenchmarkAdapter, ...]:
         save_meta_inputs,
     )
 
-    return (
-        BenchmarkAdapter(
-            "meta_eval", run_meta_eval, save_meta_inputs, read_meta_inputs
-        ),
-        BenchmarkAdapter(
-            "pairwise", run_evaluation, prepare_answer_inputs, read_answer_inputs
-        ),
-        BenchmarkAdapter(
-            "single_answer", run_evaluation, prepare_answer_inputs, read_answer_inputs
-        ),
-    )
-
-
-def benchmark_runner_names() -> frozenset[str]:
-    """Return runner IDs owned by the benchmark registry."""
-    return frozenset(adapter.name for adapter in benchmark_adapters())
-
-
-def resolve_benchmark(task: str | ResolvedTaskSpec) -> ResolvedBenchmark:
-    """Select the runner declared by a resolved task or packaged task name."""
     resolved = get_packaged_task(task) if isinstance(task, str) else task
     if resolved is None:
         raise ValueError(f"Unknown task {task!r}.")
-    runner_id = resolved.spec.protocol.runner
-    for adapter in benchmark_adapters():
-        if adapter.name == runner_id:
-            return ResolvedBenchmark(adapter=adapter, task=resolved)
-    raise ValueError(
-        f"Task {resolved.task!r} selects unavailable runner {runner_id!r}."
-    )
+    runner = resolved.spec.protocol.runner
+    if resolved.spec.judges_pairs:
+        adapter = BenchmarkAdapter(
+            runner, run_meta_eval, save_meta_inputs, read_meta_inputs
+        )
+    else:
+        adapter = BenchmarkAdapter(
+            runner, run_evaluation, prepare_answer_inputs, read_answer_inputs
+        )
+    return ResolvedBenchmark(adapter=adapter, task=resolved)

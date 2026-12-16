@@ -60,7 +60,7 @@ def test_agreement_reports_missing_judgments_and_excludes_only_human_ties():
     )
     battles.loc[5, "sampled"] = False
     result = MetaEvalAgreementMetric(n_bootstraps=8, tie_tolerance=0.01).calculate(
-        battles, seed=7
+        battles.drop(columns=["model_a", "model_b"]), seed=7
     )
 
     all_rows = result["all"]

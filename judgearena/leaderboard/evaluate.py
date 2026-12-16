@@ -99,6 +99,8 @@ def evaluate_release(
     if store_root is not None:
         cfg.run.store_root = str(Path(store_root).resolve())
     if model_outputs is not None:
+        if cfg.resolved_protocol.evaluate == "judge":
+            raise ValueError("Judge evaluation uses the release’s existing examples")
         model_outputs = model_outputs.loc[model_outputs.model == candidate.name]
     identity = {key: manifest[key] for key in ("version", "files")}
     if answers is not None:

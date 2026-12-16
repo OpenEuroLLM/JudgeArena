@@ -2,7 +2,7 @@ preset: decision
 options:
   judging_mode: single_answer
   state:
-    instruction: completion
+    instruction: instruction
   questions:
     refusal:
       type: noul

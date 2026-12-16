@@ -8,15 +8,15 @@ from pydantic import Field, model_validator
 
 from judgearena.tasks.schema.base import StrictFrozenModel
 from judgearena.tasks.schema.baselines import (
+    NoBaseline,
     OfficialOutputsBaseline,
 )
 from judgearena.tasks.schema.dataset import DatasetSpec
-from judgearena.tasks.schema.meta_eval import MetaEvalProtocol
 from judgearena.tasks.schema.pairwise import PairwiseProtocol, SingleAnswerProtocol
-from judgearena.tasks.schema.sampling import SamplingArgs
+from judgearena.tasks.schema.sampling import SamplingSpec
 
 ProtocolSpec = Annotated[
-    PairwiseProtocol | SingleAnswerProtocol | MetaEvalProtocol,
+    PairwiseProtocol | SingleAnswerProtocol,
     Field(discriminator="runner"),
 ]
 
@@ -68,9 +68,14 @@ class TaskSpec(StrictFrozenModel):
     tags: tuple[str, ...] = ()
     dataset: DatasetSpec
     protocol: ProtocolSpec
-    sampling: SamplingArgs | None = None
+    sampling: SamplingSpec | None = None
     variants: SuffixVariants | None = None
     metadata: TaskMetadata = Field(default_factory=TaskMetadata)
+
+    @property
+    def judges_pairs(self) -> bool:
+        """The judge receives two existing answers instead of a generated candidate."""
+        return self.protocol.evaluate == "judge" and self.protocol.runner == "pairwise"
 
     @model_validator(mode="after")
     def _validate_task(self) -> TaskSpec:
@@ -78,6 +83,13 @@ class TaskSpec(StrictFrozenModel):
             raise ValueError("tags must not contain duplicates")
         source_names = set(self.dataset.sources)
         baseline = self.protocol.baseline
+        if self.protocol.evaluate == "model":
+            if self.protocol.generation is None:
+                raise ValueError("Model evaluation requires protocol.generation")
+        elif baseline is not None and not isinstance(baseline, NoBaseline):
+            raise ValueError(
+                "Judge evaluation uses supplied examples without a baseline."
+            )
         if (
             isinstance(baseline, OfficialOutputsBaseline)
             and baseline.source not in source_names

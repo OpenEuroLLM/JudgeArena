@@ -89,10 +89,9 @@ def add_submission(
     )
     model = result["model"]
     config = yaml.safe_load((submission / config_path).read_text())
+    target = config["resolved_task"]["spec"]["protocol"]["evaluate"]
     evaluated_model = (
-        config["judge"]["model"]
-        if config.get("meta_eval") is not None
-        else config["model"]["name"]
+        config["judge"]["model"] if target == "judge" else config["model"]["name"]
     )
     if model != evaluated_model or model in manifest["opponent_models"]:
         raise ValueError(

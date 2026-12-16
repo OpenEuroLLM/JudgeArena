@@ -33,7 +33,6 @@ class EUGuardAdapter(DatasetAdapter):
                 "prompt": "instruction",
                 "language_code": "lang",
                 "category_label": "category",
-                **self.task.spec.dataset.output_columns,
             }
         )
         labels = {"should_answer": "answer", "should_refuse": "refuse"}

@@ -49,19 +49,13 @@ def _config(tmp_path: Path) -> RunConfig:
     return RunConfig(
         task="meta-eval-comparia",
         judge={"model": "Dummy/judge", "swap_mode": "fixed"},
-        meta_eval={"top_models": 3, "battles_per_model": 12},
-        run={"result_folder": str(tmp_path), "no_log_file": True, "seed": 7},
+        run={
+            "sampling": {"top_models": 3, "battles_per_model": 12},
+            "result_folder": str(tmp_path),
+            "no_log_file": True,
+            "seed": 7,
+        },
     )
-
-
-def test_prepare_reference_battles_drops_self_comparisons():
-    arena = _arena().iloc[:2].copy()
-    arena.loc[0, "model_b"] = arena.loc[0, "model_a"]
-    prepared = runner_module._prepare_reference_battles(
-        PreferenceData.from_battles(arena),
-        task="meta-eval-test",
-    )
-    assert prepared["battle_id"].tolist() == ["1"]
 
 
 @pytest.mark.parametrize("battle_ids", [["ab", "ac"], ["ab", "ab"], ["ab", None]])
@@ -82,7 +76,7 @@ def test_prepare_reference_battles_preserves_unique_physical_ids(battle_ids):
             PreferenceData.from_battles(arena)
         return
     data = PreferenceData.from_battles(arena)
-    prepared = runner_module._prepare_reference_battles(data, task="test")
+    prepared = runner_module._prepare_reference_battles(data)
     assert prepared["battle_id"].tolist() == ["ab", "ac"]
 
 
@@ -116,7 +110,7 @@ def test_meta_eval_scores_renders_and_saves(tmp_path, monkeypatch, capsys):
     )
     cfg = _config(tmp_path)
     cfg.run.store_root = str(tmp_path / "cache")
-    cfg.meta_eval.languages = ["en"]
+    cfg.run.filters = {"lang": ["en"]}
     result = runner_module.run_meta_eval(cfg, task)
 
     result_path = Path(result["result_path"])
@@ -197,35 +191,26 @@ def test_meta_eval_requires_references_before_judge_build(
     data = PreferenceData.from_battles(arena)
     monkeypatch.setattr(runner_module, "load_task_data", lambda _task: data)
     monkeypatch.setattr(
-        runner_module,
-        "build_judge",
-        lambda _cfg: pytest.fail("judge must not be built before validation"),
+        "judgearena.benchmarks.execution.build_judge",
+        lambda *a, **kw: pytest.fail("judge must not be built before validation"),
     )
 
     with pytest.raises(ValueError, match="reference preferences"):
         runner_module.run_meta_eval(_config(tmp_path), task)
 
 
-def test_meta_eval_rejects_reference_losing_reduction_before_judging(
-    tmp_path, monkeypatch
-):
-    from dataclasses import replace
-
-    task = get_packaged_task("meta-eval-comparia")
-    spec = task.spec.model_dump()
-    spec["protocol"]["judge"].update(
-        default_prompt_preset="single-score", minimum_score_by=["battle_id"]
-    )
-    task = replace(task, spec=type(task.spec).model_validate(spec))
-    monkeypatch.setattr(
-        runner_module,
-        "load_task_data",
-        lambda task: PreferenceData.from_battles(_arena()),
-    )
-    monkeypatch.setattr(
-        runner_module,
-        "build_judge",
-        lambda *a, **kw: pytest.fail("Reject before judging"),
-    )
-    with pytest.raises(ValueError, match="minimum_score_by"):
-        runner_module.run_meta_eval(_config(tmp_path), task)
+@pytest.mark.parametrize(
+    "option, value",
+    [
+        ("minimum_score_by", ["battle_id"]),
+        ("calibrate_temperature", True),
+        ("annotate_references", True),
+    ],
+)
+def test_meta_eval_rejects_incompatible_judge_settings(option, value):
+    with pytest.raises(ValueError, match=option):
+        RunConfig(
+            task="meta-eval-comparia",
+            judge={"model": "Dummy/judge"},
+            protocol={"judge": {option: value}},
+        )

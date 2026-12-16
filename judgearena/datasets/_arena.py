@@ -1,20 +1,24 @@
-"""Source downloads and single-turn preference rows shared by the arena adapters."""
+"""Source downloads and preference rows shared by the arena adapters."""
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from fast_langdetect import detect_language
 from huggingface_hub import snapshot_download
+from huggingface_hub.utils import filter_repo_objects
 
-from judgearena.datasets.data import PreferenceData, normalize_preferences
-from judgearena.log import get_logger
-from judgearena.tasks.schema import (
-    HuggingFaceDatasetSource,
+from judgearena.datasets.data import (
+    PreferenceData,
+    normalize_preferences,
+    validate_messages,
 )
+from judgearena.log import get_logger
+from judgearena.tasks.schema import HuggingFaceDatasetSource, ResolvedTaskSpec
 
 # Labels emitted by the supported arena source loaders.
 _ARENA_OUTCOME_PREFERENCES = {
@@ -50,6 +54,33 @@ def _download_arena_dataset(
     )
 
 
+def declared_source_files(task: ResolvedTaskSpec) -> list[Path]:
+    """Read only the declared shards, even when the snapshot caches other splits."""
+    sources = arena_sources(task)
+    if len(sources) != 1:
+        raise ValueError("Expected one dataset source for this task.")
+    source = next(iter(sources.values()))
+    if not source.allow_patterns:
+        raise ValueError("Specify allow_patterns to select the dataset files.")
+    root = Path(
+        _download_arena_dataset(
+            repo_id=source.repo_id, default_allow_patterns=None, dataset_sources=sources
+        )
+    )
+    files = sorted(
+        filter_repo_objects(
+            (path for path in root.rglob("*") if path.is_file()),
+            allow_patterns=list(source.allow_patterns),
+            key=lambda path: path.relative_to(root).as_posix(),
+        )
+    )
+    if not files:
+        raise FileNotFoundError(
+            f"No dataset files matched {source.allow_patterns} in {root}"
+        )
+    return files
+
+
 def extract_turn_text(turn: dict) -> str:
     """Extract plain text from a conversation turn.
 
@@ -66,6 +97,38 @@ def extract_turn_text(turn: dict) -> str:
         block.get("text") or ""
         for block in content
         if isinstance(block, dict) and block.get("type") == "text"
+    )
+
+
+def _history(conversation: Sequence[dict], turn: int) -> list[dict[str, str]]:
+    """Stop at the voted answer and keep only visible message content."""
+    end = 2 * turn
+    if turn < 1 or len(conversation) < end:
+        raise ValueError("Incomplete conversation")
+    messages = [
+        {"role": message["role"], "content": extract_turn_text(message)}
+        for message in conversation[:end]
+    ]
+    validate_messages(messages)
+    return messages
+
+
+def voted_turn(
+    a: Sequence[dict], b: Sequence[dict], turn: int, *, model_a: str, model_b: str
+) -> dict[str, object]:
+    """Keep both histories through the one-based turn rated by the voter."""
+    left, right = _history(a, turn), _history(b, turn)
+    if left[::2] != right[::2]:
+        raise ValueError("Both conversations must have the same user turns")
+    return dict(
+        instruction=left[-2]["content"],
+        user_turns=[m["content"] for m in left[::2]],
+        model_a=model_a,
+        model_b=model_b,
+        messages_a=left,
+        messages_b=right,
+        completion_a=left[-1]["content"],
+        completion_b=right[-1]["content"],
     )
 
 

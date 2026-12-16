@@ -113,12 +113,30 @@ class PairwiseProtocol(StrictFrozenModel):
     """Task-owned generation, baseline, judging, and scoring behavior."""
 
     runner: Literal["pairwise"]
+    evaluate: Literal["model", "judge"] = "model"
     limit_by: str | None = Field(default=None, min_length=1)
     """Count complete groups in this column when applying the run sampling limit."""
-    generation: SingleTurnGeneration | MultiTurnGeneration
+    generation: SingleTurnGeneration | MultiTurnGeneration | None = None
     baseline: BaselineSpec | None = None
     judge: PairwiseJudgeSpec
     scoring: ScoringSpec
+
+    @model_validator(mode="after")
+    def _validate_judge_evaluation(self):
+        if self.evaluate == "judge":
+            if self.judge.calibrate_temperature:
+                raise ValueError(
+                    "calibrate_temperature requires a separate calibration pool."
+                )
+            if self.judge.annotate_references:
+                raise ValueError(
+                    "annotate_references is redundant when evaluating a judge."
+                )
+            if self.judge.minimum_score_by:
+                raise ValueError(
+                    "minimum_score_by discards the original reference labels."
+                )
+        return self
 
 
 class CheckerSpec(StrictFrozenModel):
@@ -131,8 +149,9 @@ class SingleAnswerProtocol(StrictFrozenModel):
     """Annotate each answer independently; metrics consume the parsed evidence."""
 
     runner: Literal["single_answer"]
+    evaluate: Literal["model", "judge"] = "model"
     limit_by: str | None = Field(default=None, min_length=1)
-    generation: SingleTurnGeneration | MultiTurnGeneration
+    generation: SingleTurnGeneration | MultiTurnGeneration | None = None
     baseline: NoBaseline = NoBaseline(strategy="none")
     judge: JudgeSpec | CheckerSpec
     scoring: ScoringSpec = ScoringSpec()
