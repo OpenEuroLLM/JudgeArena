@@ -1,0 +1,29 @@
+schema_version: 1
+task_version: 1
+task: judgebench
+description: Identify the correct response in JudgeBench pairs.
+tags: [meta-eval, judge]
+variants:
+  selector: split
+  values: [gpt, claude]
+dataset:
+  adapter: judgebench
+  sources:
+    pairs:
+      type: huggingface_dataset
+      repo_id: ScalerLab/JudgeBench
+      revision: 57dd5e0b9817d07f05ec8f45a91b2ce1e310e308
+      allow_patterns: ["data/*.jsonl"]
+  outcome_preferences: {"A>B": 0, "B>A": 1}
+protocol:
+  runner: pairwise
+  evaluate: judge
+  judge:
+    default_temperature: 0
+    default_swap_mode: both
+    default_max_out_tokens: 4096
+    default_prompt_preset: arena-hard
+  scoring:
+    metrics:
+      - metric: judgebench_accuracy
+        breakdown_by: [split, source]
