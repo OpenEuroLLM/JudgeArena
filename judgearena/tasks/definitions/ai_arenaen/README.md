@@ -17,4 +17,6 @@ JudgeArena fits the reference ratings from recorded votes and uses a judge for n
 
 ## References
 
+Danish Foundation Models released the dataset under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and the [Etalab Open Licence 2.0](https://spdx.org/licenses/etalab-2.0.html). Third-party rights may apply to model responses.
+
 - Danish Foundation Models (2026). [AI-Arenaen: A Danish Chatbot Arena Dataset](https://huggingface.co/datasets/danish-foundation-models/ai-arenaen#citation).
