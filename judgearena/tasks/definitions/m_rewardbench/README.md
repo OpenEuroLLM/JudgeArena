@@ -24,4 +24,6 @@ The task compares each translation with English on the same questions. Include E
 
 ## References
 
+M-RewardBench uses [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/).
+
 - Gureja et al. (2025). [M-RewardBench: Evaluating Reward Models in Multilingual Settings](https://arxiv.org/abs/2410.15522).
