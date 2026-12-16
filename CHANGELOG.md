@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- Compare models and evaluate judges on AI Arenaen and MT-Bench human judgments.
+- Evaluate judges on HelpSteer2, HelpSteer3, JudgeBench, XSTest-Response and M-RewardBench. M-RewardBench also measures agreement across translations.
+- Run local inference with SGLang using the `judgearena[sglang]` extra.
+
+### Updating from 0.3.0
+
+- For custom preference tasks, replace `runner: meta_eval` with `runner: pairwise` and `evaluate: judge` under `protocol`. Use `runner: single_answer` for classification or response scoring.
+- Tasks can now declare sampling defaults. Override them with `run.sampling`. For arena judge evaluations, set `run.sampling.top_models` and `run.sampling.battles_per_model` to control the comparison pool.
+
 ## 0.3.0
 
 ### Added
