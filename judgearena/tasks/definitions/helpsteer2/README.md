@@ -12,4 +12,6 @@ The [judge prompt](prompts/helpfulness.yaml) adapts the five helpfulness levels 
 
 ## References
 
+NVIDIA released HelpSteer2 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 - Wang et al. (2024). [HelpSteer2](https://arxiv.org/abs/2406.08673) and [HelpSteer2-Preference](https://arxiv.org/abs/2410.01257).
