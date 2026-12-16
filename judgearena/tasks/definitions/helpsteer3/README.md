@@ -14,4 +14,6 @@ The prompt follows the priorities in [Appendix E, pp. 34–36](https://arxiv.org
 
 ## References
 
+NVIDIA released HelpSteer3 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 - Wang et al. (2025). [HelpSteer3-Preference](https://arxiv.org/abs/2505.11475) and [HelpSteer3](https://arxiv.org/abs/2503.04378).
