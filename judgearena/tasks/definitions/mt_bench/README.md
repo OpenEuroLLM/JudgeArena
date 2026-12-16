@@ -11,7 +11,11 @@ Meta-eval samples at least 50 votes per model across all six models. Each expert
 
 Elo fits the six reference ratings from human votes and judges the candidate against one recorded opponent per selected battle. The full run shares 160 question–turn inputs across 3,346 comparisons. Nine votes have a blank reply and are excluded from Elo. Use `--run.sampling.limit 100` to limit candidate comparisons.
 
-JudgeArena fits a frozen Elo scale from human votes and places the candidate using new judge comparisons. This rating is separate from the original MT-Bench score.
+## Evaluation protocol
+
+The judge task uses [FastChat](https://github.com/lm-sys/FastChat/tree/main/fastchat/llm_judge) pairwise prompts for one or two turns, both answer orders, temperature 0 and a 2,048-token output limit. The human split supplies no reference solutions, so all categories use the reference-free prompts.
+
+[Table 5](https://arxiv.org/pdf/2306.05685#page=8) reports agreement with and without ties. JudgeArena averages the two votes per pair. Opposite winners yield a tie, while a win and a tie favor the winner. `no_human_ties` excludes human ties only. The paper's S2 excludes ties on either side. The sampling quota, ranking metrics and frozen candidate Elo are JudgeArena settings.
 
 ## References
 

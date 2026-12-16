@@ -50,3 +50,5 @@ def test_mt_bench_human_shares_inputs_but_keeps_votes(tmp_path, monkeypatch):
 def test_mt_bench_judge_quota():
     task = get_packaged_task("meta-eval-mt-bench")
     assert task.spec.sampling.top_models == 6
+    assert task.spec.protocol.judge.default_swap_mode == "both"
+    assert task.spec.protocol.judge.default_prompt_preset == "fastchat-pairwise"

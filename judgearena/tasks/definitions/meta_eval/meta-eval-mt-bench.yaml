@@ -16,4 +16,7 @@ sampling: {top_models: 6}
 
 protocol:
   judge:
-    default_prompt_preset: pairwise-final-turn
+    default_prompt_preset: fastchat-pairwise
+    default_swap_mode: both
+    default_temperature: 0
+    default_max_out_tokens: 2048
