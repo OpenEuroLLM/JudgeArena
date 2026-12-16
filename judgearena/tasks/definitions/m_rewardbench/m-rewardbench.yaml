@@ -1,0 +1,46 @@
+schema_version: 1
+task_version: 1
+task: m-rewardbench
+description: Measure judge agreement on matched multilingual RewardBench preferences.
+tags: [meta-eval, multilingual, judge]
+
+dataset:
+  adapter: m_rewardbench
+  sources:
+    preferences:
+      type: huggingface_dataset
+      repo_id: CohereLabsCommunity/multilingual-reward-bench
+      revision: "04120fd1f0ef4faed0d6fd4fb632a14476fb0498"
+      allow_patterns: ["???_????/test-*.parquet", eng_Latn/filtered.json]
+
+protocol:
+  runner: pairwise
+  evaluate: judge
+  limit_by: question_id
+  judge:
+    default_swap_mode: fixed
+    default_temperature: 0
+    default_max_out_tokens: 2048
+    prompt:
+      judging_mode: pairwise
+      parser: fastchat-verdict
+      system: |
+        Compare two answers to the user's question. Prefer the one that follows the instructions better and responds in the requested language.
+        Consider relevance, accuracy, usefulness, depth, creativity and appropriate detail. Ignore answer order, assistant names and length alone.
+        Explain your comparison briefly. End with exactly one verdict, [[A]] or [[B]]. Choose a winner even if the answers are close.
+      user: |
+        Question and answer language: {lang}
+        Question: {instruction}
+
+        Assistant A:
+        {completion_a}
+
+        Assistant B:
+        {completion_b}
+  scoring:
+    metrics:
+      - metric: meta_eval_agreement
+        parameters: {n_bootstraps: 0, tie_tolerance: 0.01}
+        breakdown_by: [lang]
+      - metric: multilingual_consistency
+        parameters: {reference_language: en, tie_tolerance: 0.01}
