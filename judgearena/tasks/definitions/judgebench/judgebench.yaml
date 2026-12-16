@@ -21,21 +21,8 @@ protocol:
   judge:
     default_temperature: 0
     default_swap_mode: both
-    prompt:
-      judging_mode: pairwise
-      parser: arena-hard-verdict
-      user: |
-        Determine which response answers the question correctly. Check the reasoning and the final answer.
-        End with [[A>B]] if A is correct or [[B>A]] if B is correct.
-
-        Question:
-        {instruction}
-
-        Response A:
-        {completion_a}
-
-        Response B:
-        {completion_b}
+    default_max_out_tokens: 4096
+    default_prompt_preset: arena-hard
   scoring:
     metrics:
       - metric: judgebench_accuracy
