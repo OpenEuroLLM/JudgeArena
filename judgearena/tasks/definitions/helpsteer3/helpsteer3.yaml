@@ -1,0 +1,40 @@
+schema_version: 1
+task_version: 1
+task: helpsteer3
+description: Compare judge preferences with human votes on HelpSteer3 Preference validation pairs.
+tags: [meta-eval, multilingual, judge]
+dataset:
+  adapter: helpsteer3
+  sources:
+    preferences:
+      type: huggingface_dataset
+      repo_id: nvidia/HelpSteer3
+      revision: f6d145777bcbde96137596340fab89793acd1031
+      allow_patterns: [preference/validation.jsonl.gz]
+protocol:
+  runner: pairwise
+  evaluate: judge
+  judge:
+    prompt:
+      judging_mode: pairwise
+      parser: fastchat-verdict
+      system: |
+        Compare the final replies in light of the conversation. Prefer the reply that best helps the user achieve their goal.
+        Consider how well each reply follows the instructions and how much any factual errors or omissions matter. Use clarity and coherence to distinguish otherwise similar answers. Length alone is no advantage.
+        Return only [[A]] for the first reply, [[B]] for the second, or [[C]] if they are equally good.
+      user: |
+        Conversation:
+        {instruction}
+
+        Reply A:
+        {completion_a}
+
+        Reply B:
+        {completion_b}
+    default_swap_mode: both
+    default_temperature: 0
+  scoring:
+    metrics:
+      - metric: meta_eval_agreement
+        parameters: {n_bootstraps: 0, tie_tolerance: 0.01}
+        breakdown_by: [domain, lang]
