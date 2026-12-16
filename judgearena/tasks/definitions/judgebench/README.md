@@ -16,4 +16,6 @@ Upstream asks for a continuation if the verdict is missing and rejects conflicti
 
 ## References
 
+JudgeBench uses the [MIT License](https://opensource.org/license/mit).
+
 - Tan et al. (2024). [JudgeBench: A Benchmark for Evaluating LLM-Based Judges](https://arxiv.org/abs/2410.12784).
