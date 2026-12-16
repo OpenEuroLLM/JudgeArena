@@ -62,7 +62,6 @@ def select_inputs(
     *,
     baseline_plan: BaselinePlan | None = None,
     opponent_panel: pd.DataFrame | None = None,
-    max_reference_comparisons: int | None = None,
 ) -> tuple[CompletionData, SelectedInputs]:
     """Filter task data and select prompts and opponents for a run or a release."""
     protocol = cfg.resolved_protocol
@@ -72,14 +71,13 @@ def select_inputs(
         and baseline_plan is None
         and opponent_panel is None
     )
-    if max_reference_comparisons is not None and not sample_opponents:
-        raise ValueError(
-            "max_reference_comparisons requires task-provided recorded battles"
-        )
+    minimum = cfg.run.sampling.minimum_comparisons
+    if minimum > 1 and not isinstance(protocol.baseline, RecordedOpponents):
+        raise ValueError("minimum_comparisons requires recorded opponents")
     if opponent_panel is None or isinstance(data, PreferenceData):
         data = data.select(resolve_dataset_filters(cfg.resolved_task, cfg.run.filters))
     history = (
-        recorded_battles(data)
+        recorded_battles(data, minimum=minimum if sample_opponents else 1)
         if protocol.runner == "pairwise" and isinstance(data, PreferenceData)
         else None
     )
@@ -106,14 +104,6 @@ def select_inputs(
         if history is None:
             raise ValueError("Recorded opponents require PreferenceData")
         panel = select_recorded_opponents(cfg, history, rng=rng)
-        # Cap the scoring pool independently of the panel and calibration draws.
-        if (
-            max_reference_comparisons is not None
-            and len(history) > max_reference_comparisons
-        ):
-            history = history.sample(
-                n=max_reference_comparisons, random_state=cfg.run.seed
-            ).sort_index()
         return data, SelectedInputs(
             data.instructions.loc[panel.instruction_index.unique()],
             recorded_panel=panel.reset_index(drop=True),

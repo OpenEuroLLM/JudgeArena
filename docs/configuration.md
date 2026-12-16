@@ -90,6 +90,7 @@ This requires a task with a `lang` column. Task-level and runtime filters inters
 
 | Setting | Controls |
 |---|---|
+| `run.sampling.minimum_comparisons` | Minimum historical battles per model for recorded opponents. Reapply after exclusions until every remaining model qualifies (default 1). |
 | `run.sampling.limit` | Maximum number of prompts, recorded battles, or task-defined instruction groups |
 | `run.sampling.method` | `first` (default) or `random` without replacement, using `run.seed` |
 | `run.sampling.group_by` and `per_group` | Keep the first rows from each group before applying the total limit |

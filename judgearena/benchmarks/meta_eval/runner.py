@@ -138,17 +138,8 @@ def save_meta_inputs(
     directory: Path,
     *,
     data: CompletionData | None = None,
-    **options: object,
 ) -> tuple[RunConfig, dict[str, object]]:
-    """Save the configured battle selection and return the config and manifest fields.
-
-    Supply labeled data for a custom dataset. Meta-evaluation reads sampling
-    settings from cfg and rejects extra release options.
-    """
-    if options:
-        raise ValueError(
-            "Meta-evaluation uses its own labeled battles and sampling settings"
-        )
+    """Save the configured battle selection and return the release metadata."""
     if not build_metrics(cfg.resolved_protocol.scoring.metrics, strict=True):
         raise ValueError("A leaderboard requires at least one metric")
     prepare_meta_eval(cfg, data).save(directory)

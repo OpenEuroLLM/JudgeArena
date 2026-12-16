@@ -13,6 +13,7 @@ from judgearena.tasks.schema.baselines import (
 from judgearena.tasks.schema.dataset import DatasetSpec
 from judgearena.tasks.schema.meta_eval import MetaEvalProtocol
 from judgearena.tasks.schema.pairwise import PairwiseProtocol, SingleAnswerProtocol
+from judgearena.tasks.schema.sampling import SamplingArgs
 
 ProtocolSpec = Annotated[
     PairwiseProtocol | SingleAnswerProtocol | MetaEvalProtocol,
@@ -67,6 +68,7 @@ class TaskSpec(StrictFrozenModel):
     tags: tuple[str, ...] = ()
     dataset: DatasetSpec
     protocol: ProtocolSpec
+    sampling: SamplingArgs | None = None
     variants: SuffixVariants | None = None
     metadata: TaskMetadata = Field(default_factory=TaskMetadata)
 

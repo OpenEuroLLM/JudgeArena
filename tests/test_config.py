@@ -24,6 +24,7 @@ def test_supplied_task_owns_defaults_and_prompt(override, monkeypatch):
     task = get_packaged_task("alpaca-eval")
     spec = task.spec.model_dump()
     spec["task"] = "custom-task"
+    spec["sampling"] = {"method": "random", "limit": 10}
     spec["protocol"]["judge"].update(
         default_temperature=0.2, default_prompt_preset="default"
     )
@@ -46,8 +47,11 @@ def test_supplied_task_owns_defaults_and_prompt(override, monkeypatch):
     assert cfg.model_dump()["resolved_task"]["spec"]["task"] == "custom-task"
 
     spec["protocol"]["judge"]["default_temperature"] = 0.4
+    assert cfg.run.sampling.limit == 10
+    spec["sampling"]["limit"] = 20
     updated = replace(task, spec=type(task.spec).model_validate(spec))
     rebound = cfg.for_task(updated)
+    assert rebound.run.sampling.limit == 20
     assert rebound.judge.temperature == (0.4 if override is None else override)
     assert cfg.judge.temperature == (0.2 if override is None else override)
 
@@ -373,10 +377,15 @@ def test_legacy_elo_file_and_cli_preserve_joint_defaults(tmp_path, caplog):
     assert yaml.safe_load(path.read_text()) == old
 
 
-def test_graph_config_and_cli_overrides(tmp_path):
+def test_graph_config_and_cli_overrides(tmp_path, monkeypatch):
     data = _base_elo()
+    task = get_packaged_task(data["task"])
+    spec = task.spec.model_dump()
+    spec["sampling"] = {"minimum_comparisons": 20, "method": "random", "limit": 100}
+    task = replace(task, spec=type(task.spec).model_validate(spec))
+    monkeypatch.setattr(config_module, "get_packaged_task", lambda _: task)
     data.update(
-        run={"sampling": {"method": "random", "limit": 7}},
+        run={"sampling": {"limit": 7}},
         protocol={
             "judge": {"preference_temperature": 0.7},
             "scoring": {
@@ -402,6 +411,12 @@ def test_graph_config_and_cli_overrides(tmp_path):
         ]
     )
     assert cfg.run.sampling.method == "random" and cfg.run.sampling.limit == 11
+    assert cfg.run.sampling.minimum_comparisons == 20
+    assert load_config(config).run.sampling.limit == 7
+    typed = config_module.RunArgs(sampling=config_module.SamplingArgs(limit=11))
+    assert RunConfig(**_base_elo(), run=typed).run.sampling == cfg.run.sampling
+    dump_config(cfg, config)
+    assert load_config(config).run.sampling == cfg.run.sampling
     assert cfg.preference_settings.preference_temperature == 0.8
     assert (
         cfg.resolved_task.spec.protocol.scoring.metrics[0].parameters["soft"] is False

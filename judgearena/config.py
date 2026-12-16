@@ -37,6 +37,7 @@ from judgearena.tasks.schema import (
     PairwiseJudgeSpec,
     ProtocolSpec,
     ResolvedTaskSpec,
+    SamplingArgs,
     SingleAnswerProtocol,
     SwapMode,
     TaskProvenance,
@@ -419,30 +420,6 @@ class MetaEvalArgs(BaseModel):
     """Restrict arena battles to these language codes. Defaults to all languages."""
 
 
-class SamplingArgs(BaseModel):
-    """Select instructions or recorded battle rows after filtering."""
-
-    model_config = ConfigDict(extra="forbid")
-    method: Literal["first", "random"] = "first"
-    limit: int | None = Field(default=None, gt=0)
-    group_by: str | None = Field(default=None, min_length=1)
-    per_group: int | None = Field(default=None, gt=0)
-
-    @model_validator(mode="after")
-    def _validate_sampling(self):
-        if (self.group_by is None) != (self.per_group is None):
-            raise ValueError(
-                "run.sampling.group_by and per_group must be set together."
-            )
-        if self.method == "random" and (
-            self.limit is None or self.per_group is not None
-        ):
-            raise ValueError(
-                "Random sampling requires a limit and does not accept per_group."
-            )
-        return self
-
-
 class RunArgs(BaseModel):
     """Run-level settings: seed, output location, caching, and logging."""
 
@@ -482,7 +459,6 @@ class RunConfig(BaseSettings):
 
     model_config = SettingsConfigDict(
         protected_namespaces=(),
-        nested_model_default_partial_update=True,
         cli_avoid_json=False,
         use_attribute_docstrings=True,
     )
@@ -530,7 +506,11 @@ class RunConfig(BaseSettings):
 
     @model_validator(mode="before")
     @classmethod
-    def _merge_task_overrides(cls, values):
+    def _apply_task_defaults(cls, values):
+        return cls._merge_task_overrides(values, resolve_sampling=True)
+
+    @classmethod
+    def _merge_task_overrides(cls, values, *, resolve_sampling=False):
         if not isinstance(values, dict):
             return values
         values = values.copy()
@@ -542,6 +522,19 @@ class RunConfig(BaseSettings):
         )
         if isinstance(definition, BaseModel):
             definition = definition.model_dump()
+        # Wait for both YAML and CLI overrides before validating dependent fields.
+        if resolve_sampling and definition.get("sampling"):
+            run = values.get("run", {})
+            if isinstance(run, RunArgs):
+                run = run.model_dump(exclude_unset=True)
+            if isinstance(run, dict):
+                overrides = run.get("sampling", {})
+                if isinstance(overrides, SamplingArgs):
+                    overrides = overrides.model_dump(exclude_unset=True)
+                if isinstance(overrides, dict):
+                    sampling = SamplingArgs(**{**definition["sampling"], **overrides})
+                    sampling.model_fields_set.intersection_update(overrides)
+                    values["run"] = {**run, "sampling": sampling}
         for section in ("protocol", "dataset"):
             overrides = values.get(section)
             if isinstance(overrides, dict) and isinstance(
