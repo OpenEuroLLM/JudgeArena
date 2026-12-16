@@ -6,7 +6,9 @@
 judgearena --task helpsteer2 --judge.model "$JUDGE" --run.sampling.limit 10
 ```
 
-JudgeArena uses the validation split and scores only helpfulness. The other four attributes do not affect the results.
+## Evaluation protocol
+
+The [judge prompt](prompts/helpfulness.yaml) adapts the five helpfulness levels in [Appendix G.3.1, pp. 21–22](https://arxiv.org/pdf/2406.08673#page=21). Human annotators saw two responses and rated several attributes. JudgeArena shows one validation response at a time and requests only its helpfulness score. The JSON format and agreement metrics are JudgeArena choices.
 
 ## References
 
