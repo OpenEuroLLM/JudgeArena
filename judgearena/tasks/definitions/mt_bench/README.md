@@ -19,4 +19,6 @@ The judge task uses [FastChat](https://github.com/lm-sys/FastChat/tree/main/fast
 
 ## References
 
+LMSYS released the human judgments under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 - Zheng et al. (2023). [Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena](https://arxiv.org/abs/2306.05685).
