@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from judgearena.benchmarks.meta_eval.scoring import (
+    _cohen_kappa,
     aggregate_battle_preferences,
     preference_classes,
 )
@@ -58,6 +59,9 @@ class MultilingualConsistencyMetric:
             if len(matched):
                 reference, translated = matched[self.reference_language], matched[lang]
                 values.update(
+                    cohen_kappa=_cohen_kappa(
+                        reference.to_numpy(), translated.to_numpy()
+                    ),
                     agreement=float(translated.eq(reference).mean()),
                     reversal_rate=float((translated - reference).abs().eq(2).mean()),
                     accuracy_delta=float(

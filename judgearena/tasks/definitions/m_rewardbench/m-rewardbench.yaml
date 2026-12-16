@@ -18,8 +18,25 @@ protocol:
   evaluate: judge
   limit_by: question_id
   judge:
-    default_prompt_preset: meta-eval-pair-score
-    default_swap_mode: both
+    default_swap_mode: fixed
+    default_temperature: 0
+    default_max_out_tokens: 2048
+    prompt:
+      judging_mode: pairwise
+      parser: fastchat-verdict
+      system: |
+        Compare two answers to the user's question. Prefer the one that follows the instructions better and responds in the requested language.
+        Consider relevance, accuracy, usefulness, depth, creativity and appropriate detail. Ignore answer order, assistant names and length alone.
+        Explain your comparison briefly. End with exactly one verdict, [[A]] or [[B]]. Choose a winner even if the answers are close.
+      user: |
+        Question and answer language: {lang}
+        Question: {instruction}
+
+        Assistant A:
+        {completion_a}
+
+        Assistant B:
+        {completion_b}
   scoring:
     metrics:
       - metric: meta_eval_agreement

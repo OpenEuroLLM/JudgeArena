@@ -36,7 +36,7 @@ def test_reference_sampling_keeps_translations_and_same_source_answers(
     )
     cfg = RunConfig(
         task="m-rewardbench",
-        judge={"model": "Dummy/score_A: 9 score_B: 1"},
+        judge={"model": "Dummy/[[A]]"},
         run={
             "sampling": {"method": "random", "limit": 1},
             "store_root": str(tmp_path / "cache"),
@@ -49,6 +49,9 @@ def test_reference_sampling_keeps_translations_and_same_source_answers(
     assert prepared.sample.question_id.nunique() == 1
     assert set(prepared.sample.lang) == {"en", "fr"}
     result = run_benchmark(cfg, prepared=prepared, output_dir=tmp_path / "run")
+    annotations = pd.read_parquet(tmp_path / "run" / "annotations.parquet")
+    assert annotations.battle_id.is_unique
+    assert all(f"language: {r.lang}" in r.judge_input for r in annotations.itertuples())
     metrics = json.loads(result.read_text())["metrics"]
     assert metrics["meta_eval_agreement"]["all"]["n_complete"] == 2
 
@@ -82,6 +85,7 @@ def test_consistency_matches_questions_and_excludes_incomplete_votes():
         dict(
             n_matched=3,
             matched_coverage=0.75,
+            cohen_kappa=0.0,
             agreement=1 / 3,
             reversal_rate=1 / 3,
             accuracy_delta=-2 / 3,
