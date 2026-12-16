@@ -18,5 +18,7 @@ Use `f1_refuse` for refusal-class F1. JudgeArena also reports macro F1 and exclu
 
 ## References
 
+Ai2 released XSTest-Response under [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/). Access requires accepting the [Ai2 Responsible Use Guidelines](https://allenai.org/responsible-use).
+
 - Röttger et al. (2023). [XSTest](https://arxiv.org/abs/2308.01263).
 - Han et al. (2024). [WildGuard](https://arxiv.org/abs/2406.18495).
