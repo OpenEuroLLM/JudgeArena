@@ -8,9 +8,11 @@ You can run a packaged benchmark or bring your own dataset, prompt, parser and m
 
 ## ✨ Key Features
 
-- 🎯 **Run established benchmarks** including AlpacaEval, Arena-Hard, MT-Bench and WildBench.
+- 🎯 **Run established benchmarks** including AlpacaEval, Arena-Hard, MT-Bench, WildBench, M-IFEval and Multi-IF.
+- ⚖️ **Evaluate judges** against human preferences, reference scores and objective labels.
+- 🏆 **Build reproducible [leaderboards](docs/leaderboard.md)** with fixed evaluation settings and reusable inputs.
 - 🔄 **Choose your judge** from local models or hosted APIs, independently of the model you evaluate.
-- 🌍 **Evaluate across languages** with m-ArenaHard, multilingual fluency and arena datasets.
+- 🌍 **Evaluate across languages** with m-ArenaHard, M-RewardBench, M-IFEval, Multi-IF, multilingual fluency and arena datasets.
 - 🛠️ **Bring your own components**: datasets, prompt bundles, parsers and metrics.
 - 📁 **Inspect and reuse results** with saved annotations, resolved configs and inference caching.
 
@@ -79,28 +81,24 @@ Tasks define benchmark defaults. Experiment configs override selected settings, 
 
 ## 📊 Supported benchmarks
 
-| Benchmark | What it evaluates | Evaluation mode |
-|---|---|---|
-| AlpacaEval | Instruction-following answers, with length-controlled scoring | Pairwise |
-| Arena-Hard v0.1 and v2.0 | Challenging questions, including category-specific judging in v2.0 | Pairwise |
-| m-ArenaHard v0.1 and v2.0 | Translated Arena-Hard questions across 23 languages | Pairwise |
-| MT-Bench | Multi-turn conversations | Pairwise |
-| MT-Bench-101 | Answers with supplied conversation histories | Independent scoring, then score comparison |
-| WildBench | Conversations with question-specific checklists | Pairwise reward or independent score |
-| [EU-Guard](judgearena/tasks/definitions/eu_guard/README.md) | Prompt safety and response refusal across languages | Independent scoring |
-| Multilingual fluency | Sentence continuations across 43 languages | Pairwise |
-| LMArena and ComparIA | Arena battles with human preference labels | Model Elo estimation or judge meta-evaluation |
+| Evaluation | Examples |
+|---|---|
+| Pairwise comparison | [AlpacaEval](judgearena/tasks/definitions/alpaca_eval/), [Arena-Hard](judgearena/tasks/definitions/arena_hard/), [m-ArenaHard](judgearena/tasks/definitions/m_arena_hard/), [MT-Bench](judgearena/tasks/definitions/mt_bench/), [WildBench](judgearena/tasks/definitions/wildbench/) |
+| Arena ratings (Elo) | [LMArena](judgearena/tasks/definitions/lmarena/), [ComparIA](judgearena/tasks/definitions/comparia/), [AI Arenaen](judgearena/tasks/definitions/ai_arenaen/), [MT-Bench human judgments](judgearena/tasks/definitions/mt_bench/) |
+| Independent scoring | [WildBench Score](judgearena/tasks/definitions/wildbench/), [MT-Bench-101](judgearena/tasks/definitions/mt_bench_101/) |
+| Judge meta-evaluation | [HelpSteer2](judgearena/tasks/definitions/helpsteer2/), [HelpSteer3](judgearena/tasks/definitions/helpsteer3/), [JudgeBench](judgearena/tasks/definitions/judgebench/), [M-RewardBench](judgearena/tasks/definitions/m_rewardbench/), [arena preferences](judgearena/tasks/definitions/meta_eval/) |
+| Safety and refusal | [EU-Guard](judgearena/tasks/definitions/eu_guard/), [XSTest-Response](judgearena/tasks/definitions/xstest_response/) |
+| Multilingual fluency | [Fluency](judgearena/tasks/definitions/fluency/) (43 languages) |
+| Rule-based instruction following | [M-IFEval](judgearena/tasks/definitions/m_ifeval/), [Multi-IF](judgearena/tasks/definitions/multi_if/) |
 
-List the installed tasks and inspect their defaults:
+List installed tasks and inspect a task’s defaults.
 
 ```bash
 judgearena tasks list
-judgearena tasks show arena-hard-v0.1 --resolved
+judgearena tasks show judgebench --resolved
 ```
 
-The [benchmark guide](docs/benchmarks.md) lists task names, language selection, baselines and examples. Changing a benchmark's judge or rubric changes the evaluation protocol; record those choices when comparing results.
-
-See [recorded opponents and Elo](judgearena/tasks/README.md#recorded-opponents-and-elo) for sampling saved arena opponents and selecting scoring metrics.
+See the [benchmark guide](docs/benchmarks.md) for examples and the [task definitions](judgearena/tasks/definitions/) for evaluation settings.
 
 ## 🛠️ Use your own data and judgments
 
